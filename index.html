@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eef4fb">
+  <title>天气 · 城市预报</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #17283e;
+      background: #eef4fb;
+      --paper: #fff;
+      --muted: #52657e;
+      --line: #e0e9f4;
+      --blue: #1857ae;
+      --radius: 24px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-width: 280px; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    a { color: inherit; text-underline-offset: .2em; }
+    :focus-visible { outline: 3px solid #356fca; outline-offset: 3px; }
+    h1, h2, p, ul, dl, dd { margin: 0; }
+    .shell { width: min(1120px, calc(100% - 64px)); margin-inline: auto; }
+    .topbar { background: #f7faff; border-bottom: 1px solid #dfe9f5; }
+    .topbar .shell { display: flex; align-items: center; min-height: 65px; gap: 11px; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 35px;
+      height: 35px;
+      border-radius: 12px;
+      background: #215db0;
+      color: #fff;
+      font: 24px/1 sans-serif;
+    }
+    .map-link { margin-left: auto; color: var(--blue); font-size: .9rem; font-weight: 700; }
+    .brand { font-size: .96rem; font-weight: 750; letter-spacing: .06em; }
+    main { padding-block: 36px 0; }
+    .intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 12px; }
+    h1 { font-size: clamp(2.15rem, 5vw, 3.25rem); letter-spacing: -.06em; line-height: 1.15; }
+    h2 { font-size: 1.2rem; }
+    .search { position: relative; width: min(100%, 400px); }
+    .search-form { display: flex; gap: 6px; background: var(--paper); padding: 5px; border: 1px solid #d5e0ee; border-radius: 15px; }
+    .search-form:focus-within { border-color: #4280d1; box-shadow: 0 0 0 3px #4280d126; }
+    .search-form input { flex: 1; min-width: 0; padding: 0 10px; outline: none; border: 0; background: transparent; color: inherit; }
+    .search-form input::placeholder { color: var(--muted); }
+    .primary { border: 0; border-radius: 10px; padding: 9px 16px; background: #205ba9; color: white; font-weight: 700; }
+    .primary:hover { background: #144a95; }
+    .results {
+      position: absolute;
+      z-index: 3;
+      top: calc(100% + 8px);
+      inset-inline: 0;
+      padding: 8px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--paper);
+      box-shadow: 0 15px 40px #24466e24;
+    }
+    .results p { padding: 6px 9px; color: var(--muted); font-size: .85rem; }
+    .results ul { list-style: none; padding: 0; max-height: 285px; overflow-y: auto; }
+    .results button {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 1px 12px;
+      width: 100%;
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 10px;
+      background: transparent;
+      color: #17283e;
+      text-align: left;
+    }
+    .results button:hover, .results button:focus-visible { background: #edf5ff; }
+    .results button:focus-visible { outline-offset: -3px; }
+    .results button span { color: var(--muted); font-size: .78rem; }
+    .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 21px; }
+    .presets span { color: var(--muted); font-size: .82rem; margin-right: 3px; }
+    .presets button {
+      border: 1px solid #d5e3f2;
+      border-radius: 999px;
+      padding: 4px 11px;
+      color: #315581;
+      background: #f7faff;
+      font-size: .82rem;
+    }
+    .presets button:hover, .presets button[aria-pressed="true"] { border-color: #9ebde7; color: #174e97; background: #e1edfc; }
+    .source-line { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 13px; margin-bottom: 12px; min-height: 25px; }
+    .source { display: inline-flex; align-items: center; gap: 6px; color: #155063; background: #dcedef; border-radius: 999px; padding: 3px 10px; font-size: .75rem; font-weight: 750; white-space: nowrap; }
+    .source::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .source:is([data-kind="sample"], [data-kind="stale"]) { color: #805014; background: #faedce; }
+    #weather-status, #retry { font-size: .82rem; }
+    #weather-status { color: var(--muted); }
+    #retry { border: 0; padding: 3px 0; background: transparent; color: var(--blue); text-decoration: underline; text-underline-offset: .2em; }
+    .overview { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; }
+    .hero {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      min-height: 286px;
+      overflow: hidden;
+      border-radius: var(--radius);
+      padding: 28px 32px;
+      color: #fff;
+      background: linear-gradient(117deg, #173f7e, #245db0 62%, #337ac5);
+    }
+    .hero::before, .hero::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      width: 360px;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 1px solid #ffffff37;
+      right: -80px;
+      top: -98px;
+    }
+    .hero::after { width: 425px; right: -112px; top: -131px; border-color: #ffffff22; }
+    .hero h2 { font-size: clamp(1.5rem, 3vw, 2rem); overflow-wrap: anywhere; }
+    .hero .location, .hero .range { color: #e0ecff; font-size: .87rem; }
+    .temperature { font-size: clamp(4rem, 8vw, 6rem); font-weight: 650; line-height: 1.08; letter-spacing: -.09em; margin: 5px 0; white-space: nowrap; }
+    .temperature small { display: inline-block; vertical-align: top; font-size: .34em; line-height: 1.9; letter-spacing: -.02em; margin-left: .22em; }
+    .condition { font-weight: 700; font-size: 1rem; margin-bottom: 3px; }
+    .hero-symbol { width: clamp(6.5rem, 15vw, 11rem); display: grid; place-items: center; }
+    .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
+    .details { padding: 22px 24px; }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 15px; }
+    .metrics div { min-width: 0; background: #f1f6fc; border-radius: 12px; padding: 10px 12px; }
+    .metrics dt { color: var(--muted); font-size: .78rem; }
+    .metrics dd { margin-top: 1px; font-size: 1.15rem; font-weight: 740; font-variant-numeric: tabular-nums; }
+    .forecast { margin-top: 16px; padding: 22px 24px 23px; }
+    .forecast-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; }
+    .forecast-head p { color: var(--muted); font-size: .8rem; }
+    .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; list-style: none; padding: 0; margin-top: 13px; }
+    .day { display: grid; justify-items: center; gap: 3px; padding: 12px 4px; background: #f3f7fc; border-radius: 13px; }
+    .day:first-child { background: #e8f1fd; }
+    .day-date, .day-label { color: var(--muted); font-size: .78rem; }
+    .day-date { font-variant-numeric: tabular-nums; }
+    .day-label { text-align: center; }
+    .day-temp { white-space: nowrap; font-size: .91rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+    .day-temp span { color: var(--muted); font-weight: 500; }
+    .day .wx { margin: 4px 0; }
+    footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; padding-block: 17px 24px; color: var(--muted); font-size: .78rem; }
+
+    .wx { --size: 38px; width: var(--size); height: var(--size); position: relative; display: block; }
+    .hero .wx { --size: clamp(6.5rem, 15vw, 11rem); filter: drop-shadow(0 10px 20px #13274b55); }
+    .wx i, .wx i::before, .wx i::after { display: none; position: absolute; }
+    .wx .orb { width: 58%; aspect-ratio: 1; left: 21%; top: 21%; border-radius: 50%; background: radial-gradient(circle at 34% 30%, #fff8ac, #ffd455 58%, #ffad34); }
+    .sun .orb, .night .orb, .partly .orb { display: block; }
+    .night .orb, .partly.night .orb { background: transparent; box-shadow: inset -.15em -.11em 0 #e7efff; font-size: calc(var(--size) * .85); }
+    .partly .orb { width: 45%; left: 49%; top: 12%; }
+    .wx .cloud { top: 44%; left: 12%; width: 76%; height: 23%; border-radius: 999px; background: #92b9e6; }
+    .hero .wx .cloud { background: #e2efff; }
+    .cloudy .cloud, .partly .cloud, .rain .cloud, .snow .cloud, .storm .cloud { display: block; }
+    .wx .cloud::before, .wx .cloud::after { display: block; content: ""; border-radius: 50%; background: inherit; aspect-ratio: 1; bottom: 24%; }
+    .wx .cloud::before { width: 40%; left: 13%; }
+    .wx .cloud::after { width: 48%; right: 12%; }
+    .wx .drops { width: 45%; height: 20%; top: 73%; left: 29%; color: #236bc2; }
+    .hero .wx .drops { color: #a9ddff; }
+    .rain .drops, .snow .drops, .storm .drops, .fog .drops { display: block; }
+    .wx .drops::before, .wx .drops::after { display: block; content: ""; background: currentColor; border-radius: 999px; }
+    .rain .drops::before, .rain .drops::after { width: 12%; height: 86%; transform: rotate(25deg); }
+    .rain .drops::before, .snow .drops::before { left: 19%; }
+    .rain .drops::after, .snow .drops::after { left: 62%; }
+    .snow .drops::before, .snow .drops::after { width: 18%; aspect-ratio: 1; }
+    .fog .drops { width: 68%; left: 16%; top: 37%; height: 34%; }
+    .fog .drops::before, .fog .drops::after { width: 100%; height: 18%; }
+    .fog .drops::after { top: 72%; width: 77%; }
+    .storm .drops { top: 55%; left: 42%; color: #c47400; }
+    .hero .storm .drops { color: #ffd05f; }
+    .storm .drops::before { width: 55%; height: 160%; clip-path: polygon(37% 0, 88% 0, 60% 41%, 100% 41%, 8% 100%, 34% 52%, 0 52%); }
+    .storm .drops::after { display: none; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+    @media (max-width: 800px) {
+      .shell { width: min(100% - 40px, 1120px); }
+      .overview { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 11px; }
+      .hero, .details, .forecast { padding-inline: 18px; }
+      .hero { min-height: 250px; }
+      .days { gap: 5px; }
+    }
+    @media (max-width: 640px) {
+      .shell { width: min(100% - 32px, 1120px); }
+      .topbar .shell { min-height: 54px; }
+      main { padding-top: 24px; }
+      .intro { align-items: stretch; flex-direction: column; gap: 15px; }
+      .search { width: 100%; }
+      .overview { grid-template-columns: minmax(0, 1fr); }
+      .hero { min-height: 220px; padding-block: 22px; }
+      .hero::before { width: 238px; right: -46px; top: -25px; }
+      .hero::after { width: 280px; right: -67px; top: -46px; }
+      .details, .forecast { padding-block: 16px; }
+      .forecast { margin-top: 11px; }
+      .days { grid-template-columns: 1fr; }
+      .day { grid-template-columns: 2.6rem 2.45rem 1.75rem minmax(0, 1fr) auto; align-items: center; justify-items: start; gap: 4px; padding: 8px; }
+      .day .wx { --size: 28px; margin: 0; }
+      .day-label { text-align: left; }
+      .day-temp { justify-self: end; font-size: .82rem; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell">
+      <span class="brand-mark" aria-hidden="true">☀</span>
+      <span class="brand">城市天气</span>
+      <a class="map-link" href="./weather/">天气地图 <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="intro">
+      <h1>天气预报</h1>
+      <div class="search">
+        <form class="search-form" role="search">
+          <label class="sr-only" for="city-query">城市名称</label>
+          <input id="city-query" type="search" placeholder="输入中文城市名或拼音" autocomplete="off" maxlength="80">
+          <button type="submit" class="primary" aria-controls="search-results" aria-expanded="false">搜索</button>
+        </form>
+        <div class="results" id="search-results" hidden>
+          <p id="search-status" role="status"></p>
+          <ul id="city-results" aria-label="城市搜索结果"></ul>
+        </div>
+      </div>
+    </div>
+    <div class="presets" id="presets" aria-label="常用城市"><span>常用城市</span></div>
+    <noscript><p>请启用 JavaScript 以查看天气和搜索城市。</p></noscript>
+
+    <div class="source-line" id="source-line" hidden>
+      <span class="source" id="source"></span>
+      <p id="weather-status" role="status"></p>
+      <button id="retry" type="button" hidden>重试</button>
+    </div>
+
+    <div id="weather-view" hidden>
+      <div class="overview">
+        <section class="hero" aria-labelledby="city-name">
+          <div>
+            <h2 id="city-name"></h2>
+            <p class="location" id="city-location"></p>
+            <p class="temperature"><span id="temperature"></span><small>°C</small></p>
+            <p class="condition" id="condition"></p>
+            <p class="range" id="today-range"></p>
+          </div>
+          <div class="hero-symbol" id="current-icon"></div>
+        </section>
+        <section class="panel details" aria-labelledby="details-title">
+          <h2 id="details-title">当前天气详情</h2>
+          <dl class="metrics">
+            <div><dt>体感温度</dt><dd id="apparent"></dd></div>
+            <div><dt>相对湿度</dt><dd id="humidity"></dd></div>
+            <div><dt>风速</dt><dd id="wind"></dd></div>
+            <div><dt>近 15 分钟降水</dt><dd id="precipitation"></dd></div>
+          </dl>
+        </section>
+      </div>
+      <section class="panel forecast" aria-labelledby="forecast-title">
+        <div class="forecast-head">
+          <h2 id="forecast-title">未来七天预报</h2>
+          <p>从明天起 · 最高 / 最低气温</p>
+        </div>
+        <ul class="days" id="forecast-days"></ul>
+      </section>
+    </div>
+
+    <footer>
+      <p>天气数据来自 <a href="https://open-meteo.com/">Open-Meteo</a> · 城市数据来自 <a href="https://www.geonames.org/">GeoNames</a></p>
+      <p>时间以所选城市当地时间为准</p>
+    </footer>
+  </main>
+
+  <script src="weather-data.js"></script>
+  <script>
+    'use strict';
+
+    const { popularCities, weekdays, format, locationLabel, conditionFor, fetchLocationWeather, localCities, searchCities } = weatherData;
+
+    const sample = {
+      current: {
+        time: '2026-01-15T10:00', interval: 900, temperature_2m: 4, apparent_temperature: 1,
+        relative_humidity_2m: 42, is_day: 1, weather_code: 2, wind_speed_10m: 11, precipitation: 0,
+      },
+      daily: {
+        time: ['2026-01-15', '2026-01-16', '2026-01-17', '2026-01-18', '2026-01-19', '2026-01-20', '2026-01-21', '2026-01-22'],
+        weather_code: [2, 0, 2, 3, 71, 3, 1, 0],
+        temperature_2m_max: [7, 8, 6, 4, 2, 3, 5, 6],
+        temperature_2m_min: [-3, -3, -2, -4, -5, -6, -4, -3],
+      },
+    };
+
+    const byId = id => document.getElementById(id);
+    const form = document.querySelector('.search-form');
+    const searchButton = form.querySelector('button');
+    const searchPanel = byId('search-results');
+    const queryInput = byId('city-query');
+    let weatherRequest;
+    let searchRequest;
+    let selectedCity = popularCities[0];
+    let displayedCity;
+    let displayingSample = false;
+
+    function iconFor(icon) {
+      const span = document.createElement('span');
+      span.className = 'wx ' + icon;
+      span.setAttribute('aria-hidden', 'true');
+      for (const part of ['orb', 'cloud', 'drops']) {
+        const element = document.createElement('i');
+        element.className = part;
+        span.append(element);
+      }
+      return span;
+    }
+
+    function renderForecast(daily) {
+      const days = daily.time.slice(1, 8).map((date, offset) => {
+        const index = offset + 1;
+        const [label, icon] = conditionFor(daily.weather_code[index]);
+        const row = document.createElement('li');
+        row.className = 'day';
+        const day = document.createElement('strong');
+        day.textContent = offset === 0 ? '明天' : weekdays.format(new Date(date + 'T12:00:00Z'));
+        const dayDate = document.createElement('time');
+        dayDate.className = 'day-date';
+        dayDate.dateTime = date;
+        dayDate.textContent = date.slice(5).replace('-', '/');
+        const condition = document.createElement('span');
+        condition.className = 'day-label';
+        condition.textContent = label;
+        const temperatures = document.createElement('span');
+        temperatures.className = 'day-temp';
+        const low = document.createElement('span');
+        low.textContent = ' / ' + format(daily.temperature_2m_min[index], '°', true);
+        temperatures.append(format(daily.temperature_2m_max[index], '°', true), low);
+        row.append(day, dayDate, iconFor(icon), condition, temperatures);
+        return row;
+      });
+      byId('forecast-days').replaceChildren(...days);
+    }
+
+    function renderWeather(city, { current, daily }, isSample = false) {
+      displayedCity = city;
+      displayingSample = isSample;
+      for (const button of byId('presets').querySelectorAll('button')) {
+        button.setAttribute('aria-pressed', String(button.textContent === city.name && city.country === '中国'));
+      }
+      const [condition, icon] = conditionFor(current.weather_code, current.is_day);
+      const [date, time] = current.time.split('T');
+      byId('city-name').textContent = city.name;
+      byId('city-location').textContent = [locationLabel(city), date, time].filter(Boolean).join(' · ');
+      byId('temperature').textContent = format(current.temperature_2m, '', true);
+      byId('condition').textContent = condition;
+      byId('today-range').textContent = '当天最高 ' + format(daily.temperature_2m_max[0], ' °C', true)
+        + ' · 最低 ' + format(daily.temperature_2m_min[0], ' °C', true);
+      byId('current-icon').replaceChildren(iconFor(icon));
+      byId('apparent').textContent = format(current.apparent_temperature, ' °C', true);
+      byId('humidity').textContent = format(current.relative_humidity_2m, '%', true);
+      byId('wind').textContent = format(current.wind_speed_10m, ' km/h');
+      byId('precipitation').textContent = format(current.precipitation, ' mm');
+      const minutes = Number.isFinite(current.interval) && current.interval > 0 ? current.interval / 60 : null;
+      byId('precipitation').previousElementSibling.textContent = minutes ? '近 ' + minutes + ' 分钟降水' : '当前降水';
+      renderForecast(daily);
+      byId('source').textContent = isSample ? '离线示例' : 'Open-Meteo 最新数据';
+      byId('source').dataset.kind = isSample ? 'sample' : 'live';
+      byId('weather-view').hidden = false;
+    }
+
+    async function loadWeather(city) {
+      weatherRequest?.abort();
+      const request = new AbortController();
+      weatherRequest = request;
+      selectedCity = city;
+      byId('source-line').hidden = false;
+      byId('retry').hidden = true;
+      byId('weather-status').textContent = '正在获取' + city.name + '的天气…';
+      try {
+        const weather = await fetchLocationWeather(city, request);
+        if (request.signal.aborted) return;
+        renderWeather(city, weather);
+        byId('weather-status').textContent = '';
+      } catch {
+        if (request.signal.aborted) return;
+        if (displayingSample) {
+          byId('weather-status').textContent = '暂时无法获取' + city.name + '的天气。当前为北京固定示例数据。';
+        } else {
+          byId('source').textContent = '上次获取的天气';
+          byId('source').dataset.kind = 'stale';
+          byId('weather-status').textContent = '暂时无法获取' + city.name + '的天气。当前显示上次获取的' + displayedCity.name + '天气。';
+        }
+        byId('retry').hidden = false;
+      }
+    }
+
+    function closeSearch() {
+      searchRequest?.abort();
+      searchPanel.hidden = true;
+      searchButton.setAttribute('aria-expanded', 'false');
+    }
+
+    function showResults(cities, message) {
+      const buttons = cities.map(city => {
+        const row = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        const name = document.createElement('strong');
+        name.textContent = city.name;
+        const region = document.createElement('span');
+        region.textContent = locationLabel(city);
+        button.append(name, region);
+        button.addEventListener('click', () => {
+          queryInput.value = city.name;
+          queryInput.focus();
+          closeSearch();
+          loadWeather(city);
+        });
+        row.append(button);
+        return row;
+      });
+      byId('city-results').replaceChildren(...buttons);
+      byId('search-status').textContent = message;
+      searchPanel.hidden = false;
+      searchButton.setAttribute('aria-expanded', 'true');
+    }
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      searchRequest?.abort();
+      const query = queryInput.value.trim();
+      if (!query) {
+        showResults([], '请输入要搜索的城市。');
+        queryInput.focus();
+        return;
+      }
+      const request = new AbortController();
+      searchRequest = request;
+      showResults([], '正在搜索…');
+      try {
+        const cities = await searchCities(query, request);
+        if (request.signal.aborted) return;
+        showResults(cities, cities.length ? '选择城市查看天气' : '没有找到城市。请尝试使用完整城市名或拼音。');
+      } catch {
+        if (request.signal.aborted) return;
+        const local = localCities(query);
+        showResults(local, local.length ? '在线搜索暂不可用。请选择本地常用城市。' : '在线搜索暂不可用。你可以从常用城市中选择。');
+      }
+    });
+
+    queryInput.addEventListener('input', closeSearch);
+    document.addEventListener('click', event => {
+      if (!event.target.closest('.search')) closeSearch();
+    });
+    document.querySelector('.search').addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !searchPanel.hidden) {
+        event.preventDefault();
+        closeSearch();
+        queryInput.focus();
+      }
+    });
+    byId('retry').addEventListener('click', () => loadWeather(selectedCity));
+    for (const city of popularCities) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = city.name;
+      button.addEventListener('click', () => {
+        queryInput.value = '';
+        closeSearch();
+        loadWeather(city);
+      });
+      byId('presets').append(button);
+    }
+    renderWeather(selectedCity, sample, true);
+    loadWeather(selectedCity);
+  </script>
+</body>
+</html>
