@@ -18,6 +18,7 @@
   </header>
   <main>
     <div class="workspace">
+      <div class="toolbar">
       <section class="search" aria-label="城市搜索">
         <form id="search-form" role="search">
           <label class="sr-only" for="city-query">城市名称</label>
@@ -40,6 +41,7 @@
           <button type="button" data-layer="humidity" aria-pressed="false">湿度</button>
         </div>
       </section>
+      </div>
       <section class="map" aria-label="天气预报地图" data-basemap="loading">
         <div class="basemap" id="basemap" aria-hidden="true"></div>
         <canvas id="map-canvas" tabindex="0" aria-label="天气地图" aria-describedby="map-help"></canvas>
@@ -66,6 +68,20 @@
           <a id="satellite-credit" href="https://exptech.dev/en/docs/api/tiles/satellite" hidden>JMA Himawari-9 via NOAA Open Data · ExpTech Studio</a>
           <a id="radar-credit" href="https://exptech.dev/en/docs/api/tiles/radar" hidden>Central Weather Administration (CWA) · ExpTech Studio</a>
         </div>
+      </section>
+      <section class="timeline" aria-labelledby="timeline-title">
+        <div class="timeline-head">
+          <h2 id="timeline-title">逐小时预报</h2>
+          <time id="frame-time">等待数据</time>
+        </div>
+        <div class="timeline-controls">
+          <button type="button" id="play" disabled>播放</button>
+          <button type="button" id="previous-hour" aria-label="上一小时" disabled>‹</button>
+          <input id="timeline" type="range" min="0" max="48" step="1" value="0" aria-label="预报时间" disabled>
+          <button type="button" id="next-hour" aria-label="下一小时" disabled>›</button>
+        </div>
+        <div class="timeline-labels" id="timeline-labels"></div>
+        <p id="map-help">拖动平移，滚轮或按钮缩放，点击选点。键盘可用方向键、加减键和回车。</p>
       </section>
       <section class="observations" aria-labelledby="observation-title">
         <h2 id="observation-title">卫星与雷达观测</h2>
@@ -116,20 +132,6 @@
             <p id="radar-status" role="status">未启用 · 仅台湾及周边雷达覆盖区有观测</p>
           </article>
         </div>
-      </section>
-      <section class="timeline" aria-labelledby="timeline-title">
-        <div class="timeline-head">
-          <h2 id="timeline-title">逐小时预报</h2>
-          <time id="frame-time">等待数据</time>
-        </div>
-        <div class="timeline-controls">
-          <button type="button" id="play" disabled>播放</button>
-          <button type="button" id="previous-hour" aria-label="上一小时" disabled>‹</button>
-          <input id="timeline" type="range" min="0" max="48" step="1" value="0" aria-label="预报时间" disabled>
-          <button type="button" id="next-hour" aria-label="下一小时" disabled>›</button>
-        </div>
-        <div class="timeline-labels" id="timeline-labels"></div>
-        <p id="map-help">拖动平移，滚轮或按钮缩放，点击选点。键盘可用方向键、加减键和回车。</p>
       </section>
       <aside class="place" aria-labelledby="place-name">
         <p class="kicker">选定地点</p>
