@@ -7,6 +7,7 @@
   <title>天气地图 · 城市天气</title>
   <link rel="stylesheet" href="weather.css">
   <script defer src="../weather-data.js"></script>
+  <script defer src="basemap.js"></script>
   <script defer src="weather-map.js"></script>
 </head>
 <body>
@@ -39,7 +40,8 @@
           <button type="button" data-layer="humidity" aria-pressed="false">湿度</button>
         </div>
       </section>
-      <section class="map" aria-label="天气预报地图">
+      <section class="map" aria-label="天气预报地图" data-basemap="loading">
+        <div class="basemap" id="basemap" aria-hidden="true"></div>
         <canvas id="map-canvas" tabindex="0" aria-label="天气地图" aria-describedby="map-help"></canvas>
         <canvas id="wind-particles" aria-hidden="true"></canvas>
         <div class="map-controls" role="group" aria-label="地图视野">
@@ -51,6 +53,7 @@
         <div class="map-status">
           <p id="map-status" role="status">正在获取网格预报…</p>
           <button type="button" id="retry-map" hidden>重试</button>
+          <button type="button" id="retry-basemap" hidden>重试底图</button>
         </div>
         <div class="legend" aria-live="polite">
           <strong>预报色层 · 所有启用色层共用下方预报时次</strong>
@@ -58,7 +61,8 @@
           <p class="legend-gap"><i></i>缺测或尚未加载</p>
         </div>
         <div class="map-credit" aria-label="地图数据来源">
-          <a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a>
+          <span id="vector-credit" hidden><a href="https://openfreemap.org/">OpenFreeMap</a> <a href="https://openmaptiles.org/">© OpenMapTiles</a> · 数据来自 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a></span>
+          <a id="land-credit" href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a>
           <a id="satellite-credit" href="https://exptech.dev/en/docs/api/tiles/satellite" hidden>JMA Himawari-9 via NOAA Open Data · ExpTech Studio</a>
           <a id="radar-credit" href="https://exptech.dev/en/docs/api/tiles/radar" hidden>Central Weather Administration (CWA) · ExpTech Studio</a>
         </div>
@@ -157,7 +161,7 @@
       <footer>
       <p>网格预报来自 <a href="https://open-meteo.com/en/docs/dwd-api">Open-Meteo DWD ICON Global</a>，数据使用 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>。原生模型网格约 13 km。地图低缩放时降采样，色层在显示采样点间插值，地点读数取页面已加载的最近原生格点。风粒子按所选预报时次的风速和风向移动。API 返回预报有效时次，起报时次未随响应返回。地点预报与 <a href="https://www.geonames.org/">GeoNames</a> 搜索使用 Open-Meteo 公共接口，受<a href="https://open-meteo.com/en/terms">非商业使用及调用额度</a>限制。</p>
       <p>卫星来自 JMA Himawari-9，经 <a href="https://registry.opendata.aws/noaa-himawari/">NOAA Open Data</a> 提供。10 分钟一帧，台南节点约保留 48 小时，东京节点约 24 小时。雷达来自<a href="https://opendata.cwa.gov.tw/about/rules">台湾中央气象署（CWA）</a>，覆盖 115–126.5°E、18–29°N 的台湾及周边，网格 0.0125°，历史约 7 天，按 CWA 发布时次更新。两层均独立显示北京时间的观测时次。</p>
-      <p>观测瓦片由浏览器直接请求 <a href="https://exptech.dev/en/docs/api/start/license">ExpTech Studio</a>，使用时需署名并遵循上游条款。底图使用 <a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a> 公共领域海岸线。地图范围为东经 70–140°、北纬 15–55°。</p>
+      <p>观测瓦片由浏览器直接请求 <a href="https://exptech.dev/en/docs/api/start/license">ExpTech Studio</a>，使用时需署名并遵循上游条款。矢量底图使用 <a href="https://openfreemap.org/quick_start">OpenFreeMap Positron</a>，不可用时显示 <a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a> 公共领域海岸线。天气数据范围为东经 70–140°、北纬 15–55°。</p>
       <p id="grid-meta">正在读取当前视窗的模型格点…</p>
       <p id="retrieved-time"></p>
     </footer>

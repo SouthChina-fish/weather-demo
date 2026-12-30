@@ -52,7 +52,10 @@ h2,h3 { font-size: .94rem; }
 #layer-list button { padding: 5px 10px; font-size: .83rem; }
 #layer-list [aria-pressed="true"] { color: #104b69; border-color: #68a5c2; background: #dceff6; font-weight: 750; }
 .map { grid-area: map; position: relative; overflow: hidden; background: #c8e0e8; border-block: 1px solid var(--line); }
-#map-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.basemap { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.map[data-basemap="vector"] .basemap { visibility: visible; }
+.basemap canvas { position: absolute; inset: 0; }
+#map-canvas { position: relative; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #wind-particles { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #map-canvas.dragging { cursor: grabbing; }
 #map-canvas:focus-visible { outline-offset: -4px; }
@@ -67,7 +70,7 @@ h2,h3 { font-size: .94rem; }
 }
 .map-status:has(p:empty) { display: none; }
 .map-status button { padding: 3px 8px; white-space: nowrap; }
-.legend { position: absolute; left: 12px; bottom: 12px; width: min(310px,calc(100% - 24px)); max-height: 46%; overflow: auto; padding: 8px 10px; color: var(--ink); background: #fbfdfff2; border: 1px solid var(--line); border-radius: 10px; pointer-events: auto; }
+.legend { position: absolute; left: 12px; bottom: 26px; width: min(310px,calc(100% - 24px)); max-height: 46%; overflow: auto; padding: 8px 10px; color: var(--ink); background: #fbfdfff2; border: 1px solid var(--line); border-radius: 10px; pointer-events: auto; }
 .legend > strong { display: block; font-size: .72rem; }
 .forecast-legend-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 1px 8px; margin-top: 5px; font-size: .72rem; }
 .forecast-legend-row > span { color: var(--muted); font-size: .66rem; }
@@ -139,7 +142,7 @@ footer a { color: #265f7a; }
   #layer-list { width: 100%; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
   #layer-list button { padding-inline: 2px; min-height: 34px; }
   .place { border-radius: 0 0 15px 15px; }
-  .legend { bottom: 22px; max-height: 40%; }
+  .legend { max-height: 40%; }
   .observation-grid { grid-template-columns: minmax(0,1fr); }
   .observations { padding-inline: 9px; }
 }

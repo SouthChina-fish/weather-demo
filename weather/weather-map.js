@@ -9,6 +9,7 @@
   const particleCanvas = byId('wind-particles');
   const particleCtx = particleCanvas.getContext('2d');
   const map = canvas.parentElement;
+  const basemap = weatherBasemap.create(byId('basemap'), updateBasemapStatus);
   const forecastTexture = document.createElement('canvas');
   const textureContext = forecastTexture.getContext('2d');
   let textureSignature = null;
@@ -115,9 +116,9 @@
       + ' · ' + Math.abs(lon).toFixed(2) + '°' + (lon < 0 ? 'W' : 'E');
   }
 
-  function scale() {
-    return Math.min(state.width / 76, state.height / 58) * state.view.zoom;
-  }
+  const baseScale = () => Math.min(state.width / 76, state.height / 58);
+  const scale = () => baseScale() * state.view.zoom;
+  const zoomLimit = () => weatherBasemap.scaleForZoom(weatherBasemap.maxZoom) / baseScale();
 
   function project(lon, lat) {
     const factor = scale();
@@ -134,6 +135,7 @@
   function moveView(lon, lat) {
     state.view.lon = clamp(lon, bounds.west, bounds.east);
     state.view.lat = clamp(lat, bounds.south, bounds.north);
+    basemap.setView(state.view.lon, state.view.lat, scale());
     scheduleDraw();
     scheduleGridRefresh();
     scheduleObservationTileRefresh();
@@ -150,9 +152,10 @@
 
   function zoomAt(multiplier, x = state.width / 2, y = state.height / 2) {
     const anchor = unproject(x, y);
-    state.view.zoom = clamp(state.view.zoom * multiplier, .8, 48);
+    state.view.zoom = clamp(state.view.zoom * multiplier, .8, zoomLimit());
     const after = unproject(x, y);
-    moveView(state.view.lon + anchor.lon - after.lon, state.view.lat + anchor.lat - after.lat);
+    moveView(state.view.lon + anchor.lon - after.lon,
+      inverseMercator(mercatorDegrees(state.view.lat) + mercatorDegrees(anchor.lat) - mercatorDegrees(after.lat)));
   }
 
   function valueAt(sample, key) {
@@ -575,9 +578,10 @@
   function updateForecastTexture(activeLayers, columns, rows) {
     const key = activeLayers.map(([key]) => key).join(',');
     const time = state.times[state.timeIndex];
+    const vector = map.dataset.basemap === 'vector';
     if (textureSignature?.samples === state.visibleSamples && textureSignature.time === time
-        && textureSignature.key === key) return;
-    textureSignature = { samples: state.visibleSamples, time, key };
+        && textureSignature.key === key && textureSignature.vector === vector) return;
+    textureSignature = { samples: state.visibleSamples, time, key, vector };
     forecastTexture.width = columns;
     forecastTexture.height = rows;
     const pixels = textureContext.createImageData(columns, rows);
@@ -597,7 +601,7 @@
       }
       if (!alpha) return;
       for (let channel = 0; channel < 3; channel++) pixels.data[pixel + channel] = output[channel] / alpha;
-      pixels.data[pixel + 3] = alpha * (sample.fresh ? 255 : 105);
+      pixels.data[pixel + 3] = alpha * (sample.fresh ? 255 : 105) * (vector ? .68 : 1);
     });
     textureContext.putImageData(pixels, 0, 0);
   }
@@ -605,6 +609,9 @@
   function drawGrid() {
     if (!state.times.length || !state.activeLayers.size || !state.visibleSamples.length) return;
     const activeLayers = Object.entries(layers).filter(([key]) => state.activeLayers.has(key));
+    const lighterHatch = map.dataset.basemap === 'vector';
+    const staleColor = lighterHatch ? '#425d6d38' : '#425d6d88';
+    const missingColor = lighterHatch ? '#657b8845' : '#657b887a';
     const topLeft = project(bounds.west, bounds.north);
     const bottomRight = project(bounds.east, bounds.south);
     const firstSample = state.visibleSamples[0];
@@ -635,7 +642,7 @@
       const { x, y } = project(sample.longitude, sample.latitude);
       const spacing = scale() * sample.step;
       if (!sample.fresh) {
-        drawHatch(x - spacing / 2, y - spacing / 2, spacing, sample.record ? '#425d6d88' : '#657b887a');
+        drawHatch(x - spacing / 2, y - spacing / 2, spacing, sample.record ? staleColor : missingColor);
       }
       if (state.activeLayers.has('wind')) {
         const speed = valueAt(sample, 'wind_speed_10m');
@@ -667,8 +674,11 @@
   function drawPlaces() {
     ctx.font = 'bold 12px "Microsoft YaHei", sans-serif';
     const selected = { lon: state.place.longitude, lat: state.place.latitude };
-    const markers = popularCities.filter(city => city.name !== state.place.name && (state.view.zoom > 1.7 || !['深圳', '杭州'].includes(city.name)));
-    markers.push(state.place);
+    const markers = [state.place];
+    if (map.dataset.basemap !== 'vector' || scale() < weatherBasemap.scaleForZoom(3)) {
+      markers.unshift(...popularCities.filter(city => city.name !== state.place.name
+        && (state.view.zoom > 1.7 || !['深圳', '杭州'].includes(city.name))));
+    }
     for (const city of markers) {
       const lon = city.longitude, lat = city.latitude;
       if (!inBounds({ lon, lat })) continue;
@@ -690,17 +700,23 @@
   }
 
   function draw() {
+    const vector = map.dataset.basemap === 'vector';
+    const land = vector ? null : landPath();
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#c2dce8';
-    ctx.fillRect(0, 0, state.width, state.height);
-    const land = landPath();
-    ctx.fillStyle = '#edf1e8';
-    ctx.fill(land, 'evenodd');
+    ctx.clearRect(0, 0, state.width, state.height);
+    if (land) {
+      ctx.fillStyle = '#c2dce8';
+      ctx.fillRect(0, 0, state.width, state.height);
+      ctx.fillStyle = '#edf1e8';
+      ctx.fill(land, 'evenodd');
+    }
     drawGrid();
     drawObservationTiles();
-    drawGraticule();
-    ctx.strokeStyle = '#294d5cbb';
-    ctx.stroke(land);
+    if (land) {
+      drawGraticule();
+      ctx.strokeStyle = '#294d5cbb';
+      ctx.stroke(land);
+    }
     drawPlaces();
     updateObservationStatus('satellite');
     updateObservationStatus('radar');
@@ -817,11 +833,18 @@
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
-    state.width = rect.width || 1;
-    state.height = rect.height || 1;
+    const width = rect.width || 1;
+    const height = rect.height || 1;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.ceil(state.width * ratio);
-    canvas.height = Math.ceil(state.height * ratio);
+    const pixelWidth = Math.ceil(width * ratio);
+    const pixelHeight = Math.ceil(height * ratio);
+    if (width === state.width && height === state.height && canvas.width === pixelWidth && canvas.height === pixelHeight) return;
+    state.width = width;
+    state.height = height;
+    state.view.zoom = Math.min(state.view.zoom, zoomLimit());
+    basemap.setView(state.view.lon, state.view.lat, scale(), true);
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     particleCanvas.width = canvas.width;
     particleCanvas.height = canvas.height;
@@ -958,10 +981,23 @@
     scheduleDraw();
   }
 
-  let baseFailed = false;
+  let landFailed = false;
   let gridError = '';
+  function updateBasemapStatus(status) {
+    map.dataset.basemap = status;
+    byId('vector-credit').hidden = status !== 'vector';
+    byId('land-credit').hidden = status === 'vector' || landFailed;
+    byId('retry-basemap').hidden = status !== 'fallback';
+    mapStatus();
+    scheduleDraw();
+  }
+
   function mapStatus() {
-    byId('map-status').textContent = [baseFailed ? '海岸线加载失败。' : '', state.gridMessage].filter(Boolean).join(' ');
+    let baseMessage = '';
+    if (map.dataset.basemap === 'fallback') {
+      baseMessage = landFailed ? '底图不可用，保留经纬网。' : '矢量底图不可用，已切换至简版海岸线。';
+    }
+    byId('map-status').textContent = [baseMessage, state.gridMessage].filter(Boolean).join(' ');
     byId('retry-map').hidden = !gridError;
   }
 
@@ -972,12 +1008,11 @@
       const land = await response.json();
       if (!Array.isArray(land.rings) || !land.rings.length) throw Error('海岸线缺失');
       state.rings = land.rings;
-      baseFailed = false;
-      scheduleDraw();
+      landFailed = false;
     } catch {
-      baseFailed = true;
+      landFailed = true;
     }
-    mapStatus();
+    updateBasemapStatus(map.dataset.basemap);
   }
 
   function visibleBounds() {
@@ -1003,10 +1038,13 @@
     const step = sampleSteps.find(candidate =>
       latticeCount(longitudeRange, candidate) * latticeCount(latitudeRange, candidate) <= maxVisiblePoints
     ) ?? sampleSteps.at(-1);
-    const firstLongitude = Math.ceil(area.west / step - 1e-8);
-    const lastLongitude = Math.floor(area.east / step + 1e-8);
-    const firstLatitude = Math.ceil(area.south / step - 1e-8);
-    const lastLatitude = Math.floor(area.north / step + 1e-8);
+    // At street zooms the viewport can fit between weather grid points.
+    const streetView = step === sampleSteps[0] && (area.east - area.west < 2 * step || area.north - area.south < 2 * step);
+    const padding = streetView ? step : 0;
+    const firstLongitude = Math.ceil(Math.max(bounds.west, area.west - padding) / step - 1e-8);
+    const lastLongitude = Math.floor(Math.min(bounds.east, area.east + padding) / step + 1e-8);
+    const firstLatitude = Math.ceil(Math.max(bounds.south, area.south - padding) / step - 1e-8);
+    const lastLatitude = Math.floor(Math.min(bounds.north, area.north + padding) / step + 1e-8);
     const samples = [];
     for (let latitudeIndex = firstLatitude; latitudeIndex <= lastLatitude; latitudeIndex++) {
       for (let longitudeIndex = firstLongitude; longitudeIndex <= lastLongitude; longitudeIndex++) {
@@ -1355,18 +1393,20 @@
   }
 
   function selectPoint(point) {
+    const outside = '请选择东经 70–140°、北纬 15–55°范围内的地点。';
     if (!inBounds(point)) {
-      state.gridMessage = '请选择虚线框内的地点。';
+      state.gridMessage = outside;
       mapStatus();
       return;
     }
-    if (state.gridMessage === '请选择虚线框内的地点。') {
+    if (state.gridMessage === outside) {
       state.gridMessage = '';
       mapStatus();
     }
+    const selected = project(point.lon, point.lat);
     const city = popularCities.find(city => {
-      const distance = Math.hypot(city.longitude - point.lon, city.latitude - point.lat) * scale();
-      return distance <= 7;
+      const marker = project(city.longitude, city.latitude);
+      return Math.hypot(marker.x - selected.x, marker.y - selected.y) <= 7;
     });
     selectPlace(city ?? { name: '地图选点', longitude: Number(point.lon.toFixed(4)), latitude: Number(point.lat.toFixed(4)) });
   }
@@ -1463,6 +1503,10 @@
   byId('zoom-out').addEventListener('click', () => zoomAt(1 / 1.4));
   byId('reset-view').addEventListener('click', () => { state.view.zoom = 1; moveView(center.lon, center.lat); });
   byId('retry-map').addEventListener('click', loadGrid);
+  byId('retry-basemap').addEventListener('click', () => {
+    if (landFailed) void loadLand();
+    void basemap.load();
+  });
   byId('retry-place').addEventListener('click', () => selectPlace(state.place));
 
   function setObservationPlaying(name, playing) {
@@ -1520,7 +1564,7 @@
     if (!drag.moved && Math.hypot(dx, dy) < 5) return;
     drag.moved = true;
     canvas.classList.add('dragging');
-    moveView(drag.view.lon - dx / scale(), drag.view.lat + dy / scale());
+    moveView(drag.view.lon - dx / scale(), inverseMercator(mercatorDegrees(drag.view.lat) + dy / scale()));
   });
   canvas.addEventListener('pointerup', event => {
     if (drag?.id !== event.pointerId) return;
@@ -1540,11 +1584,12 @@
   canvas.addEventListener('keydown', event => {
     const { lon, lat } = state.view;
     const delta = 45 / scale();
+    const north = mercatorDegrees(lat);
     switch (event.key) {
       case 'ArrowLeft': moveView(lon - delta, lat); break;
       case 'ArrowRight': moveView(lon + delta, lat); break;
-      case 'ArrowUp': moveView(lon, lat + delta); break;
-      case 'ArrowDown': moveView(lon, lat - delta); break;
+      case 'ArrowUp': moveView(lon, inverseMercator(north + delta)); break;
+      case 'ArrowDown': moveView(lon, inverseMercator(north - delta)); break;
       case '+': case '=': zoomAt(1.4); break;
       case '-': zoomAt(1 / 1.4); break;
       case 'Enter': selectPoint({ lon, lat }); break;
@@ -1552,10 +1597,11 @@
     }
     event.preventDefault();
   });
+  resize();
   new ResizeObserver(resize).observe(map);
   updateLegend();
   loadLand();
-  loadGrid();
+  void basemap.load();
   updateObservationStatus('satellite');
   updateObservationStatus('radar');
   selectPlace(state.place);
