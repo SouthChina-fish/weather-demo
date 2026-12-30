@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eef4fb">
+  <title>Tuya 气象站 · 城市天气</title>
+  <link rel="stylesheet" href="./station.css">
+  <script defer src="./station.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell masthead">
+      <span class="brand">城市天气</span>
+      <nav aria-label="站点导航">
+        <a class="back-link" href="../"><span aria-hidden="true">←</span> 返回首页</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="station-title">
+      <h1 id="station-title">Tuya 气象站</h1>
+      <p>室外气温、湿度和风速为日均，降雨量为日累计。</p>
+      <p class="snapshot" id="snapshot" role="status">暂无可展示的日汇总</p>
+      <noscript><p>请启用 JavaScript 以查看日汇总。</p></noscript>
+    </section>
+
+    <section class="overview" aria-labelledby="overview-title">
+      <div class="overview-header">
+        <h2 id="overview-title">当日观测</h2>
+        <div class="date-control">
+          <label for="observation-date">观测日期</label>
+          <select id="observation-date" disabled>
+            <option>暂无可选日期</option>
+          </select>
+        </div>
+      </div>
+      <dl class="readings">
+        <div class="reading">
+          <dt>室外气温 <span>(°C)</span></dt>
+          <dd data-reading="outdoor_temperature_c" class="reading-status">缺测</dd>
+        </div>
+        <div class="reading">
+          <dt>室外湿度 <span>(%)</span></dt>
+          <dd data-reading="outdoor_humidity_pct" class="reading-status">缺测</dd>
+        </div>
+        <div class="reading">
+          <dt>室外风速 <span>(km/h)</span></dt>
+          <dd data-reading="outdoor_wind_speed_kmh" class="reading-status">缺测</dd>
+        </div>
+        <div class="reading">
+          <dt>室外降雨量 <span>(mm)</span></dt>
+          <dd data-reading="outdoor_rainfall_mm" class="reading-status">缺测</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="history" aria-labelledby="history-title">
+      <h2 id="history-title">截至所选日期的近七天</h2>
+      <p class="history-empty" id="history-empty">暂无公开观测记录</p>
+      <table id="daily-history" aria-labelledby="history-title" hidden>
+        <thead>
+          <tr>
+            <th scope="col">日期</th>
+            <th scope="col">气温 <span>°C</span></th>
+            <th scope="col">湿度 <span>%</span></th>
+            <th scope="col">风速 <span>km/h</span></th>
+            <th scope="col">降雨量 <span>mm</span></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <details class="history-help">
+        <summary>统计与缺测说明</summary>
+        <p>日均按北京时间（UTC+8）当天有效观测求算术平均，观测可能未覆盖全天。没有有效观测或无法核实全天降雨累计时，显示缺测。</p>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

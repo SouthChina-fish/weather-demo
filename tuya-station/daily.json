@@ -1,0 +1,9 @@
+[
+  {
+    "date": "2026-12-25",
+    "outdoor_temperature_c": 12.4,
+    "outdoor_humidity_pct": 87.0,
+    "outdoor_wind_speed_kmh": 7.2,
+    "outdoor_rainfall_mm": null
+  }
+]

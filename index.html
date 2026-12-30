@@ -28,7 +28,7 @@
     h1, h2, p, ul, dl, dd { margin: 0; }
     .shell { width: min(1120px, calc(100% - 64px)); margin-inline: auto; }
     .topbar { background: #f7faff; border-bottom: 1px solid #dfe9f5; }
-    .topbar .shell { display: flex; align-items: center; min-height: 65px; gap: 11px; }
+    .topbar .shell { display: flex; flex-wrap: wrap; align-items: center; min-height: 65px; gap: 4px 11px; padding-block: 5px; }
     .brand-mark {
       display: grid;
       place-items: center;
@@ -39,7 +39,8 @@
       color: #fff;
       font: 24px/1 sans-serif;
     }
-    .map-link { margin-left: auto; color: var(--blue); font-size: .9rem; font-weight: 700; }
+    .site-nav { display: flex; flex-wrap: wrap; column-gap: 14px; margin-inline-start: auto; }
+    .site-nav a { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; color: var(--blue); font-size: .9rem; font-weight: 700; }
     .brand { font-size: .96rem; font-weight: 750; letter-spacing: .06em; }
     main { padding-block: 36px 0; }
     .intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 12px; }
@@ -216,7 +217,10 @@
     <div class="shell">
       <span class="brand-mark" aria-hidden="true">☀</span>
       <span class="brand">城市天气</span>
-      <a class="map-link" href="./weather/">天气地图 <span aria-hidden="true">→</span></a>
+      <nav class="site-nav" aria-label="站点导航">
+        <a href="./weather/">天气地图 <span aria-hidden="true">→</span></a>
+        <a href="./tuya-station/">Tuya 气象站 <span aria-hidden="true">→</span></a>
+      </nav>
     </div>
   </header>
 
