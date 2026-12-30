@@ -6,7 +6,12 @@
   const byId = id => document.getElementById(id);
   const canvas = byId('map-canvas');
   const ctx = canvas.getContext('2d');
+  const particleCanvas = byId('wind-particles');
+  const particleCtx = particleCanvas.getContext('2d');
   const map = canvas.parentElement;
+  const forecastTexture = document.createElement('canvas');
+  const textureContext = forecastTexture.getContext('2d');
+  let textureSignature = null;
   const timeline = byId('timeline');
   const layers = {
     wind: {
@@ -42,18 +47,59 @@
   };
   const bounds = { west: 70, east: 140, south: 15, north: 55 };
   const center = { lon: 105, lat: 35 };
-  const step = 5;
-  const columns = 15;
-  const rows = 9;
+  const radarBounds = { west: 115, east: 126.5, south: 18, north: 29 };
   const hour = 3600000;
-  const points = Array.from({ length: rows * columns }, (_, i) => ({
-    lon: bounds.west + i % columns * step,
-    lat: bounds.south + Math.floor(i / columns) * step,
-  }));
   const fields = [...Object.values(layers).map(layer => layer.key), 'wind_direction_10m'];
+  const sampleSteps = [.12, .18, .25, .36, .5, .75, 1, 1.5, 2, 3, 4, 6, 8, 12];
+  const maxVisiblePoints = 450;
+  const requestChunkSize = 100;
+  const maxCachedPoints = 3600;
+  const cacheMaxAge = 55 * 60 * 1000;
+  const gridBatchMinInterval = 1200;
+  const gridBackoffBase = 15000;
+  const gridCache = new Map();
+  const observationTileCache = new Map();
+  // Empty radar cells use a one-pixel transparent GIF, despite the .webp URL.
+  const emptyRadarTile = document.createElement('canvas');
+  emptyRadarTile.width = 1;
+  emptyRadarTile.height = 1;
+  const observationTileLimit = 240;
+  const observationLoadLimit = 4;
+  const observationFailureAge = 60000;
+  const observationScrubDelay = 180;
+  const observationReplayFrames = 12;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const observationConfig = {
+    satellite: {
+      channel: 'truecolor', style: 'normal', minZoom: 0, maxZoom: 11, interval: 1200,
+      listPath: '/api/v2/tiles/satellite/truecolor/list',
+      listHosts: ['https://api.core-tnn1.exptech.dev', 'https://api.core-tyo1.exptech.dev'],
+      tileHosts: ['https://static.core-tnn1.exptech.dev', 'https://static.core-tyo1.exptech.dev'],
+      coverage: 'Himawari-9 可见地球圆盘，真彩色仅白天有影像',
+    },
+    radar: {
+      minZoom: 3, maxZoom: 12, interval: 1200,
+      listPath: '/api/v2/tiles/radar/list',
+      listHosts: ['https://api.core.exptech.dev', 'https://api.core-tnn1.exptech.dev', 'https://api.core-tyo1.exptech.dev'],
+      tileHosts: ['https://static.core-tnn1.exptech.dev', 'https://static.core-tyo1.exptech.dev'],
+      coverage: '115–126.5°E、18–29°N',
+    },
+  };
+  function createObservation(opacity) {
+    return { enabled: false, opacity, times: [], timeIndex: 0, loading: false, error: '',
+      listError: '', requestCount: 0, tileHosts: [], listCheckedAt: 0, refreshTimer: 0,
+      visibleTiles: [], tileLoads: new Map(), tileTimer: 0, playing: false, playTimer: 0, nextFrame: null };
+  }
   const state = {
-    rings: null, grid: [], times: [], timeIndex: 0, layer: 'wind', place: popularCities[0],
+    rings: null, visibleSamples: [], desiredSamples: [], sampleStep: sampleSteps.at(-1),
+    times: [], timeIndex: 0, activeLayers: new Set(['wind']), place: popularCities[0],
     view: { ...center, zoom: 1 }, width: 1, height: 1, animation: 0,
+    particles: [], particleAnimation: 0, particleEnabled: true, particleLastFrame: 0,
+    gridRequestCount: 0, gridLoading: false, gridRequest: null, gridRefreshQueued: false,
+    gridLastBatchAt: 0, gridBackoffUntil: 0, gridBackoffCount: 0,
+    gridRefreshTimer: 0, gridFreshnessTimer: 0, gridMessage: '', gridRequestInfo: null,
+    observationTilesTimer: 0,
+    observations: { satellite: createObservation(.65), radar: createObservation(.75) },
   };
   const chinaTime = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
@@ -61,6 +107,8 @@
   });
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const inBounds = ({ lon, lat }) => lon >= bounds.west && lon <= bounds.east && lat >= bounds.south && lat <= bounds.north;
+  const mercatorDegrees = lat => Math.log(Math.tan(Math.PI / 4 + clamp(lat, -85.05112878, 85.05112878) * Math.PI / 360)) * 180 / Math.PI;
+  const inverseMercator = value => (2 * Math.atan(Math.exp(value * Math.PI / 180)) - Math.PI / 2) * 180 / Math.PI;
 
   function coordsLabel({ lon, lat }) {
     return Math.abs(lat).toFixed(2) + '°' + (lat < 0 ? 'S' : 'N')
@@ -68,44 +116,65 @@
   }
 
   function scale() {
-    return Math.min(state.width / 76, state.height / 48) * state.view.zoom;
+    return Math.min(state.width / 76, state.height / 58) * state.view.zoom;
   }
 
   function project(lon, lat) {
     const factor = scale();
     return { x: state.width / 2 + (lon - state.view.lon) * factor,
-      y: state.height / 2 - (lat - state.view.lat) * factor };
+      y: state.height / 2 - (mercatorDegrees(lat) - mercatorDegrees(state.view.lat)) * factor };
   }
 
   function unproject(x, y) {
     const factor = scale();
     return { lon: state.view.lon + (x - state.width / 2) / factor,
-      lat: state.view.lat - (y - state.height / 2) / factor };
+      lat: inverseMercator(mercatorDegrees(state.view.lat) - (y - state.height / 2) / factor) };
   }
 
   function moveView(lon, lat) {
     state.view.lon = clamp(lon, bounds.west, bounds.east);
     state.view.lat = clamp(lat, bounds.south, bounds.north);
     scheduleDraw();
+    scheduleGridRefresh();
+    scheduleObservationTileRefresh();
+  }
+
+  function scheduleObservationTileRefresh() {
+    clearTimeout(state.observationTilesTimer);
+    state.observationTilesTimer = setTimeout(() => {
+      state.observationTilesTimer = 0;
+      refreshObservationTiles('satellite');
+      refreshObservationTiles('radar');
+    }, 250);
   }
 
   function zoomAt(multiplier, x = state.width / 2, y = state.height / 2) {
     const anchor = unproject(x, y);
-    state.view.zoom = clamp(state.view.zoom * multiplier, .8, 5);
+    state.view.zoom = clamp(state.view.zoom * multiplier, .8, 48);
     const after = unproject(x, y);
     moveView(state.view.lon + anchor.lon - after.lon, state.view.lat + anchor.lat - after.lat);
   }
 
-  function pointIndex({ lon, lat }) {
-    return Math.round((lat - bounds.south) / step) * columns + Math.round((lon - bounds.west) / step);
+  function valueAt(sample, key) {
+    const validTime = state.times[state.timeIndex];
+    const record = sample?.record;
+    if (!record || !Number.isFinite(validTime)) return undefined;
+    const index = Math.round((validTime - record.startMs) / hour);
+    if (index < 0 || index >= record.hourly.time.length) return undefined;
+    return record.hourly[key]?.[index];
   }
 
-  function valueAt(index, key) {
-    return state.grid[index]?.[key]?.[state.timeIndex];
+  for (const layer of Object.values(layers)) {
+    layer.rgb = layer.colors.map(color => [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16)));
   }
 
-  function bandFor(value, layer) {
-    return layer.stops.reduce((band, stop, index) => value >= stop ? index : band, 0);
+  function colorAt(value, layer) {
+    const right = layer.stops.findIndex(stop => stop > value);
+    if (right < 0) return layer.rgb.at(-1);
+    if (right === 0) return layer.rgb[0];
+    const left = right - 1;
+    const fraction = (value - layer.stops[left]) / (layer.stops[right] - layer.stops[left]);
+    return layer.rgb[left].map((channel, index) => channel + fraction * (layer.rgb[right][index] - channel));
   }
 
   function scheduleDraw() {
@@ -152,6 +221,337 @@
     }
   }
 
+  function tileYForLatitude(latitude, zoom) {
+    const count = 2 ** zoom;
+    const radians = clamp(latitude, -85.05112878, 85.05112878) * Math.PI / 180;
+    return clamp(Math.floor((1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * count), 0, count - 1);
+  }
+
+  function tileGeography(x, y, zoom) {
+    const count = 2 ** zoom;
+    return {
+      west: x / count * 360 - 180,
+      east: (x + 1) / count * 360 - 180,
+      north: inverseMercator(180 - y / count * 360),
+      south: inverseMercator(180 - (y + 1) / count * 360),
+    };
+  }
+
+  function visibleObservationTiles(name, time) {
+    if (time === undefined) return [];
+    const config = observationConfig[name];
+    const area = visibleBounds();
+    if (name === 'radar') {
+      area.west = Math.max(area.west, radarBounds.west);
+      area.east = Math.min(area.east, radarBounds.east);
+      area.south = Math.max(area.south, radarBounds.south);
+      area.north = Math.min(area.north, radarBounds.north);
+    }
+    if (area.east <= area.west || area.north <= area.south) return [];
+    const zoom = clamp(Math.round(Math.log2(360 * scale() / 256)), config.minZoom, config.maxZoom);
+    const count = 2 ** zoom;
+    const firstX = clamp(Math.floor((area.west + 180) / 360 * count), 0, count - 1);
+    const lastX = clamp(Math.floor((area.east + 180) / 360 * count), 0, count - 1);
+    const firstY = tileYForLatitude(area.north, zoom);
+    const lastY = tileYForLatitude(area.south, zoom);
+    const tiles = [];
+    for (let x = firstX; x <= lastX; x++) {
+      for (let y = firstY; y <= lastY; y++) {
+        const geography = tileGeography(x, y, zoom);
+        tiles.push({ x, y, zoom, time, geography, key: name + ':' + time + ':' + zoom + ':' + x + ':' + y });
+      }
+    }
+    return tiles;
+  }
+
+  function observationTileUrl(name, time, host, tile) {
+    const path = name === 'radar'
+      ? '/api/v2/tiles/radar/' + time + '/' + tile.zoom + '/' + tile.x + '/' + tile.y + '.webp'
+      : '/api/v2/tiles/satellite/truecolor/normal/' + time + '/' + tile.zoom + '/' + tile.x + '/' + tile.y + '.webp';
+    return host + path;
+  }
+
+  function decodeObservationTimes(encoded) {
+    if (!Array.isArray(encoded) || !encoded.length || !Number.isFinite(encoded[0])) return [];
+    const times = [encoded[0]];
+    for (const delta of encoded.slice(1)) {
+      if (!Number.isFinite(delta) || delta <= 0) return [];
+      times.push(times.at(-1) + delta);
+    }
+    return times;
+  }
+
+  function updateObservationStatus(name) {
+    const observation = state.observations[name];
+    const status = byId(name + '-status');
+    const timeline = byId(name + '-timeline');
+    const play = byId(name + '-play');
+    const time = byId(name + '-time');
+    timeline.disabled = !observation.enabled || !observation.times.length;
+    timeline.max = Math.max(0, observation.times.length - 1);
+    timeline.value = observation.timeIndex;
+    play.disabled = !observation.enabled || observation.times.length < 2;
+    byId(name + '-legend').hidden = !observation.enabled;
+    byId(name + '-credit').hidden = !observation.enabled;
+    if (!observation.enabled) {
+      status.textContent = '未启用 · ' + observationConfig[name].coverage;
+      time.removeAttribute('datetime');
+      time.textContent = '未选时次';
+      return;
+    }
+    if (observation.loading && !observation.times.length) {
+      status.textContent = '正在读取公开观测时次清单…';
+      return;
+    }
+    if (!observation.times.length) {
+      status.textContent = observation.error || '当前没有可用观测帧，地图保持透明。';
+      time.removeAttribute('datetime');
+      time.textContent = '无可用帧';
+      return;
+    }
+    const validAt = observation.times[observation.timeIndex] * 1000;
+    const isoTime = new Date(validAt).toISOString();
+    if (time.dateTime !== isoTime) {
+      time.dateTime = isoTime;
+      time.textContent = chinaTime.format(validAt) + ' 北京时间';
+      timeline.setAttribute('aria-valuetext', time.textContent);
+    }
+    const tiles = observation.visibleTiles;
+    let loaded = 0;
+    let failed = 0;
+    let lastFailure;
+    let lastRequest;
+    for (const tile of tiles) {
+      const entry = observationTileCache.get(tile.key);
+      if (!entry || observation.tileLoads.has(tile.key)) continue;
+      if (entry.status === 'loaded') loaded++;
+      else {
+        failed++;
+        lastFailure = entry.error;
+      }
+      if (!lastRequest || entry.finishedAt > lastRequest.finishedAt) lastRequest = entry;
+    }
+    const coverage = name === 'radar' && !tiles.length
+      ? '当前视窗在雷达覆盖区外，保持透明。'
+      : observationConfig[name].coverage;
+    const message = [coverage, '观测 ' + time.textContent, observation.listError,
+      loaded + '/' + tiles.length + ' 个可见瓦片已载入',
+      loaded + failed < tiles.length ? '正在加载本时次瓦片' : '',
+      failed ? failed + ' 个瓦片缺帧或暂不可用（该区域透明）' : '', lastFailure,
+      observation.nextFrame ? '正在准备下一帧' : '',
+      '本页 ' + observation.requestCount + ' 次请求',
+      lastRequest ? '最近瓦片 HTTP ' + lastRequest.statusCode + ' / ' + Math.round(lastRequest.durationMs) + ' ms' : '']
+      .filter(Boolean).join(' · ');
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  async function loadObservationTimes(name, force = false) {
+    const observation = state.observations[name];
+    const config = observationConfig[name];
+    if (observation.loading || (!force && observation.listCheckedAt && Date.now() - observation.listCheckedAt < 5 * 60 * 1000)) return;
+    observation.loading = true;
+    observation.error = '';
+    observation.listError = '';
+    updateObservationStatus(name);
+    let error;
+    for (const host of config.listHosts) {
+      try {
+        observation.requestCount++;
+        const response = await fetch(host + config.listPath, { mode: 'cors', signal: AbortSignal.timeout(12000) });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const times = decodeObservationTimes(await response.json());
+        const selectedTime = observation.times[observation.timeIndex];
+        const wasLatest = observation.timeIndex === observation.times.length - 1;
+        const matchingTime = times.indexOf(selectedTime);
+        observation.timeIndex = (wasLatest && !observation.playing) || matchingTime < 0
+          ? Math.max(0, times.length - 1) : matchingTime;
+        observation.times = times;
+        if (times.length < 2) setObservationPlaying(name, false);
+        if (observation.nextFrame && !times.includes(observation.nextFrame.time)) observation.nextFrame = null;
+        observation.tileHosts = host.includes('tnn1')
+          ? ['https://static.core-tnn1.exptech.dev', 'https://static.core-tyo1.exptech.dev']
+          : host.includes('tyo1')
+            ? ['https://static.core-tyo1.exptech.dev', 'https://static.core-tnn1.exptech.dev']
+            : config.tileHosts;
+        observation.listCheckedAt = Date.now();
+        observation.error = times.length ? '' : '来源已响应，但目前没有可用观测帧；地图保持透明。';
+        observation.loading = false;
+        refreshObservationTiles(name);
+        scheduleObservationListRefresh(name);
+        return;
+      } catch (caught) {
+        error = caught;
+      }
+    }
+    observation.loading = false;
+    observation.listCheckedAt = Date.now();
+    observation.listError = '清单更新失败（' + (error?.message || '网络或 CORS') + '）';
+    observation.error = observation.listError + (observation.times.length ? '，仍显示上次可用时次。' : '，图层保持透明。');
+    refreshObservationTiles(name);
+    scheduleObservationListRefresh(name);
+  }
+
+  function scheduleObservationListRefresh(name) {
+    const observation = state.observations[name];
+    const age = Date.now() - observation.listCheckedAt;
+    clearTimeout(observation.refreshTimer);
+    if (!observation.enabled) return;
+    observation.refreshTimer = setTimeout(() => loadObservationTimes(name), Math.max(0, 5 * 60 * 1000 - age));
+  }
+
+  function wantedObservationTiles(observation) {
+    return [...observation.visibleTiles, ...(observation.nextFrame?.tiles ?? [])];
+  }
+
+  function retainObservationTile(key, entry) {
+    observationTileCache.delete(key);
+    observationTileCache.set(key, entry);
+    if (observationTileCache.size <= observationTileLimit) return;
+    const wanted = new Set(Object.values(state.observations)
+      .flatMap(wantedObservationTiles).map(tile => tile.key));
+    for (const [oldKey, oldEntry] of observationTileCache) {
+      if (wanted.has(oldKey)) continue;
+      oldEntry.bitmap?.close();
+      observationTileCache.delete(oldKey);
+      if (observationTileCache.size <= observationTileLimit) break;
+    }
+  }
+
+  function needsObservationTile(tile) {
+    const cached = observationTileCache.get(tile.key);
+    return !cached || (cached.status === 'failed' && Date.now() - cached.failedAt >= observationFailureAge);
+  }
+
+  async function requestObservationTile(name, tile, controller) {
+    const observation = state.observations[name];
+    const hosts = observation.tileHosts.length ? observation.tileHosts : observationConfig[name].tileHosts;
+    const startedAt = performance.now();
+    let error;
+    let statusCode = 0;
+    for (const host of hosts) {
+      if (controller.signal.aborted) return;
+      try {
+        observation.requestCount++;
+        const response = await fetch(observationTileUrl(name, tile.time, host, tile), {
+          mode: 'cors', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+        });
+        statusCode = response.status;
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const blob = await response.blob();
+        const isEmptyRadarTile = name === 'radar' && blob.size === 35 && await blob.slice(0, 6).text() === 'GIF89a';
+        const bitmap = isEmptyRadarTile ? emptyRadarTile : await createImageBitmap(blob);
+        if (controller.signal.aborted) {
+          bitmap.close();
+          return;
+        }
+        const finishedAt = performance.now();
+        retainObservationTile(tile.key, { status: 'loaded', bitmap, statusCode, finishedAt, durationMs: finishedAt - startedAt });
+        return;
+      } catch (caught) {
+        error = caught;
+      }
+    }
+    if (controller.signal.aborted) return;
+    const finishedAt = performance.now();
+    retainObservationTile(tile.key, { status: 'failed', error: error?.message ?? '网络请求失败',
+      statusCode, finishedAt, durationMs: finishedAt - startedAt, failedAt: Date.now() });
+  }
+
+  function refreshObservationTiles(name, delay = 0) {
+    const observation = state.observations[name];
+    const selectedTime = observation.enabled ? observation.times[observation.timeIndex] : undefined;
+    observation.visibleTiles = visibleObservationTiles(name, selectedTime);
+    if (observation.nextFrame) {
+      observation.nextFrame.tiles = visibleObservationTiles(name, observation.nextFrame.time);
+    }
+    const wanted = new Set(wantedObservationTiles(observation).map(tile => tile.key));
+    for (const [key, controller] of observation.tileLoads) {
+      if (!wanted.has(key)) controller.abort();
+    }
+    for (const key of wanted) {
+      const entry = observationTileCache.get(key);
+      if (entry) retainObservationTile(key, entry);
+    }
+    clearTimeout(observation.tileTimer);
+    observation.tileTimer = 0;
+    if (delay) {
+      observation.tileTimer = setTimeout(() => {
+        observation.tileTimer = 0;
+        pumpObservationTiles(name);
+        updateObservationStatus(name);
+      }, delay);
+    } else pumpObservationTiles(name);
+    updateObservationFrame(name);
+  }
+
+  function pumpObservationTiles(name) {
+    const observation = state.observations[name];
+    if (!observation.enabled || observation.tileTimer || state.observationTilesTimer) return;
+    for (const tile of wantedObservationTiles(observation)) {
+      if (observation.tileLoads.size >= observationLoadLimit) break;
+      if (observation.tileLoads.has(tile.key) || !needsObservationTile(tile)) continue;
+      const controller = new AbortController();
+      observation.tileLoads.set(tile.key, controller);
+      void requestObservationTile(name, tile, controller).finally(() => {
+        observation.tileLoads.delete(tile.key);
+        pumpObservationTiles(name);
+        updateObservationFrame(name);
+      });
+    }
+  }
+
+  function updateObservationFrame(name) {
+    const observation = state.observations[name];
+    const frameSettled = tiles => tiles.every(tile => observationTileCache.has(tile.key) && !observation.tileLoads.has(tile.key));
+    if (observation.playing && !state.observationTilesTimer) {
+      const next = observation.nextFrame;
+      // Keep the displayed frame until every tile in the next frame has settled.
+      if (next && frameSettled(next.tiles)) {
+        observation.timeIndex = observation.times.indexOf(next.time);
+        observation.visibleTiles = next.tiles;
+        observation.nextFrame = null;
+      }
+      if (!observation.nextFrame && !observation.playTimer && frameSettled(observation.visibleTiles)) {
+        observation.playTimer = setTimeout(() => {
+          observation.playTimer = 0;
+          if (state.observationTilesTimer || !frameSettled(observation.visibleTiles)) return;
+          const last = observation.times.length - 1;
+          const index = observation.timeIndex === last
+            ? Math.max(0, last + 1 - observationReplayFrames) : observation.timeIndex + 1;
+          observation.nextFrame = { time: observation.times[index], tiles: [] };
+          refreshObservationTiles(name);
+        }, observationConfig[name].interval);
+      }
+    }
+    updateObservationStatus(name);
+    scheduleDraw();
+  }
+
+  function drawObservationTiles() {
+    for (const name of ['satellite', 'radar']) {
+      const observation = state.observations[name];
+      if (!observation.enabled || !observation.times.length || observation.opacity <= 0) continue;
+      const tiles = visibleObservationTiles(name, observation.times[observation.timeIndex]);
+      const coverage = name === 'radar' ? radarBounds : bounds;
+      const topLeft = project(coverage.west, coverage.north);
+      const bottomRight = project(coverage.east, coverage.south);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
+      ctx.clip();
+      ctx.globalAlpha = observation.opacity;
+      for (const tile of tiles) {
+        const cached = observationTileCache.get(tile.key);
+        if (cached?.status !== 'loaded') continue;
+        const upperLeft = project(tile.geography.west, tile.geography.north);
+        const lowerRight = project(tile.geography.east, tile.geography.south);
+        ctx.drawImage(cached.bitmap, upperLeft.x, upperLeft.y,
+          lowerRight.x - upperLeft.x, lowerRight.y - upperLeft.y);
+      }
+      ctx.restore();
+    }
+  }
+
   function drawArrow(x, y, direction, speed, spacing) {
     const length = Math.min(spacing * .7, 18, 7 + speed / 3);
     ctx.save();
@@ -172,50 +572,96 @@
     ctx.restore();
   }
 
+  function updateForecastTexture(activeLayers, columns, rows) {
+    const key = activeLayers.map(([key]) => key).join(',');
+    const time = state.times[state.timeIndex];
+    if (textureSignature?.samples === state.visibleSamples && textureSignature.time === time
+        && textureSignature.key === key) return;
+    textureSignature = { samples: state.visibleSamples, time, key };
+    forecastTexture.width = columns;
+    forecastTexture.height = rows;
+    const pixels = textureContext.createImageData(columns, rows);
+    const opacity = activeLayers.length === 1 ? .78 : .36;
+    state.visibleSamples.forEach((sample, index) => {
+      const pixel = ((rows - 1 - Math.floor(index / columns)) * columns + index % columns) * 4;
+      const output = [0, 0, 0];
+      let alpha = 0;
+      for (const [, layer] of activeLayers) {
+        const value = valueAt(sample, layer.key);
+        if (!Number.isFinite(value)) continue;
+        const color = colorAt(value, layer);
+        for (let channel = 0; channel < 3; channel++) {
+          output[channel] = output[channel] * (1 - opacity) + color[channel] * opacity;
+        }
+        alpha = alpha * (1 - opacity) + opacity;
+      }
+      if (!alpha) return;
+      for (let channel = 0; channel < 3; channel++) pixels.data[pixel + channel] = output[channel] / alpha;
+      pixels.data[pixel + 3] = alpha * (sample.fresh ? 255 : 105);
+    });
+    textureContext.putImageData(pixels, 0, 0);
+  }
+
   function drawGrid() {
-    if (!state.times.length) return;
-    const layer = layers[state.layer];
+    if (!state.times.length || !state.activeLayers.size || !state.visibleSamples.length) return;
+    const activeLayers = Object.entries(layers).filter(([key]) => state.activeLayers.has(key));
     const topLeft = project(bounds.west, bounds.north);
     const bottomRight = project(bounds.east, bounds.south);
-    const spacing = scale() * step;
+    const firstSample = state.visibleSamples[0];
+    const lastSample = state.visibleSamples.at(-1);
+    const step = state.sampleStep;
+    const columns = Math.round((lastSample.longitude - firstSample.longitude) / step) + 1;
+    const rows = Math.round((lastSample.latitude - firstSample.latitude) / step) + 1;
     ctx.save();
     ctx.beginPath();
     ctx.rect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
     ctx.clip();
-    points.forEach(({ lon, lat }, index) => {
-      const { x, y } = project(lon, lat);
-      if (x + spacing < 0 || x - spacing > state.width || y + spacing < 0 || y - spacing > state.height) return;
-      const value = valueAt(index, layer.key);
-      const direction = valueAt(index, 'wind_direction_10m');
-      const available = Number.isFinite(value) && (state.layer !== 'wind' || Number.isFinite(direction));
-      ctx.globalAlpha = .84;
-      ctx.fillStyle = available ? layer.colors[bandFor(value, layer)] : '#b2c2ca';
-      const left = x - spacing / 2;
-      const top = y - spacing / 2;
-      ctx.fillRect(left, top, spacing + .15, spacing + .15);
-      ctx.globalAlpha = 1;
-      if (!available) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(left, top, spacing, spacing);
-        ctx.clip();
-        ctx.beginPath();
-        for (let offset = -spacing; offset < spacing; offset += 5) {
-          ctx.moveTo(left + offset, top + spacing);
-          ctx.lineTo(left + offset + spacing, top);
-        }
-        ctx.strokeStyle = '#657b887a';
-        ctx.stroke();
-        ctx.restore();
-      } else if (state.layer === 'wind' && value > 0) {
-        drawArrow(x, y, direction, value, spacing);
+    updateForecastTexture(activeLayers, columns, rows);
+    const left = project(firstSample.longitude - step / 2, lastSample.latitude).x;
+    const width = step * columns * scale();
+    const north = lastSample.latitude;
+    const drawBand = (sourceY, sourceHeight, latitude, latitudeHeight) => {
+      const top = project(center.lon, latitude).y;
+      const bottom = project(center.lon, latitude - latitudeHeight).y;
+      ctx.drawImage(forecastTexture, 0, sourceY, columns, sourceHeight, left, top, width, bottom - top + .1);
+    };
+    // Draw between the centers of successive rows so the browser interpolates in both directions.
+    drawBand(0, .5, north + step / 2, step / 2);
+    for (let row = 0; row < rows - 1; row++) {
+      drawBand(row + .5, 1, north - row * step, step);
+    }
+    drawBand(rows - .5, .5, firstSample.latitude, step / 2);
+    for (const sample of state.visibleSamples) {
+      const { x, y } = project(sample.longitude, sample.latitude);
+      const spacing = scale() * sample.step;
+      if (!sample.fresh) {
+        drawHatch(x - spacing / 2, y - spacing / 2, spacing, sample.record ? '#425d6d88' : '#657b887a');
       }
-    });
+      if (state.activeLayers.has('wind')) {
+        const speed = valueAt(sample, 'wind_speed_10m');
+        const direction = valueAt(sample, 'wind_direction_10m');
+        if (Number.isFinite(speed) && Number.isFinite(direction) && speed >= .6 && spacing >= 11) {
+          drawArrow(x, y, direction, speed, spacing);
+        }
+      }
+    }
     ctx.restore();
-    ctx.strokeStyle = '#315e76a0';
-    ctx.setLineDash([4, 4]);
-    ctx.strokeRect(topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
-    ctx.setLineDash([]);
+  }
+
+  function drawHatch(left, top, spacing, color) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, spacing, spacing);
+    ctx.clip();
+    ctx.beginPath();
+    for (let offset = -spacing; offset < spacing; offset += 7) {
+      ctx.moveTo(left + offset, top + spacing);
+      ctx.lineTo(left + offset + spacing, top);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
   }
 
   function drawPlaces() {
@@ -251,43 +697,183 @@
     ctx.fillStyle = '#edf1e8';
     ctx.fill(land, 'evenodd');
     drawGrid();
+    drawObservationTiles();
     drawGraticule();
     ctx.strokeStyle = '#294d5cbb';
     ctx.stroke(land);
     drawPlaces();
+    updateObservationStatus('satellite');
+    updateObservationStatus('radar');
+  }
+
+  function windVectorAt(lon, lat) {
+    const nearest = [];
+    const longitudeScale = Math.cos(lat * Math.PI / 180);
+    for (const sample of state.visibleSamples) {
+      if (!sample.record || !sample.fresh) continue;
+      const speed = valueAt(sample, 'wind_speed_10m');
+      const direction = valueAt(sample, 'wind_direction_10m');
+      if (!Number.isFinite(speed) || !Number.isFinite(direction) || speed < .5) continue;
+      const dx = (sample.record.longitude - lon) * longitudeScale;
+      const dy = sample.record.latitude - lat;
+      const distance = dx * dx + dy * dy;
+      let insertAt = nearest.findIndex(candidate => candidate.distance > distance);
+      if (insertAt < 0) insertAt = nearest.length;
+      nearest.splice(insertAt, 0, { distance, speed, direction });
+      if (nearest.length > 4) nearest.pop();
+    }
+    if (!nearest.length || nearest[0].distance > state.sampleStep * state.sampleStep * 3) return null;
+
+    let east = 0;
+    let north = 0;
+    let totalWeight = 0;
+    for (const sample of nearest) {
+      const radians = sample.direction * Math.PI / 180;
+      const weight = 1 / Math.max(sample.distance, .000001);
+      east += -sample.speed * Math.sin(radians) * weight;
+      north += -sample.speed * Math.cos(radians) * weight;
+      totalWeight += weight;
+    }
+    return { east: east / totalWeight, north: north / totalWeight };
+  }
+
+  function respawnParticle(particle) {
+    particle.x = Math.random() * state.width;
+    particle.y = Math.random() * state.height;
+    particle.age = 3 + Math.random() * 5;
+  }
+
+  function resetParticles() {
+    const count = clamp(Math.round(state.width * state.height / 8000), 36, 108);
+    state.particles = Array.from({ length: count }, () => {
+      const particle = {};
+      respawnParticle(particle);
+      return particle;
+    });
+    state.particleLastFrame = 0;
+  }
+
+  function stopParticleAnimation() {
+    if (state.particleAnimation) cancelAnimationFrame(state.particleAnimation);
+    state.particleAnimation = 0;
+    particleCtx.clearRect(0, 0, state.width, state.height);
+  }
+
+  function animateParticles(now) {
+    state.particleAnimation = 0;
+    if (!state.particleEnabled || reducedMotion.matches || document.hidden) return;
+    if (now - state.particleLastFrame < 40) {
+      state.particleAnimation = requestAnimationFrame(animateParticles);
+      return;
+    }
+    const delta = state.particleLastFrame ? Math.min(.06, (now - state.particleLastFrame) / 1000) : .04;
+    state.particleLastFrame = now;
+    particleCtx.clearRect(0, 0, state.width, state.height);
+    particleCtx.lineWidth = 1.5;
+    for (const particle of state.particles) {
+      const position = unproject(particle.x, particle.y);
+      const vector = windVectorAt(position.lon, position.lat);
+      if (!inBounds(position) || !vector || particle.age <= 0) {
+        respawnParticle(particle);
+        continue;
+      }
+      const speed = Math.hypot(vector.east, vector.north);
+      const pixelsPerSecond = clamp(speed * scale() * 5000 / 111000, 2, 34);
+      const directionScale = speed ? pixelsPerSecond / speed : 0;
+      const dx = vector.east * directionScale;
+      const dy = -vector.north * directionScale;
+      const tail = Math.min(7, 2 + pixelsPerSecond * .12);
+      particle.x += dx * delta;
+      particle.y += dy * delta;
+      particle.age -= delta;
+      particleCtx.beginPath();
+      particleCtx.moveTo(particle.x - dx * tail / Math.max(pixelsPerSecond, 1), particle.y - dy * tail / Math.max(pixelsPerSecond, 1));
+      particleCtx.lineTo(particle.x, particle.y);
+      particleCtx.strokeStyle = '#0d344c99';
+      particleCtx.stroke();
+      particleCtx.strokeStyle = '#f7fcffcc';
+      particleCtx.lineWidth = .8;
+      particleCtx.stroke();
+      particleCtx.lineWidth = 1.5;
+    }
+    state.particleAnimation = requestAnimationFrame(animateParticles);
+  }
+
+  function updateParticleControl() {
+    const button = byId('wind-toggle');
+    button.disabled = reducedMotion.matches;
+    button.setAttribute('aria-pressed', String(state.particleEnabled && !reducedMotion.matches));
+    button.setAttribute('aria-label', reducedMotion.matches
+      ? '已按系统设置减少动态效果'
+      : state.particleEnabled ? '暂停风场粒子' : '播放风场粒子');
+    button.textContent = reducedMotion.matches ? '减少动态效果' : state.particleEnabled ? '粒子暂停' : '粒子播放';
+    if (button.disabled || !state.particleEnabled) {
+      stopParticleAnimation();
+      return;
+    }
+    if (!state.particles.length) resetParticles();
+    if (!state.particleAnimation) state.particleAnimation = requestAnimationFrame(animateParticles);
   }
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
     state.width = rect.width || 1;
     state.height = rect.height || 1;
-    const ratio = window.devicePixelRatio || 1;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.ceil(state.width * ratio);
     canvas.height = Math.ceil(state.height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    particleCanvas.width = canvas.width;
+    particleCanvas.height = canvas.height;
+    particleCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    resetParticles();
     scheduleDraw();
+    scheduleGridRefresh(0);
+    scheduleObservationTileRefresh();
+    updateParticleControl();
   }
 
   function updateLegend() {
-    const layer = layers[state.layer];
-    byId('legend-name').textContent = layer.label;
-    byId('legend-unit').textContent = layer.unit;
-    byId('legend-detail').textContent = layer.detail;
-    byId('legend-bar').style.background = 'linear-gradient(to right,' + layer.colors
-      .map((color, index) => color + ' ' + index * 20 + '% ' + (index + 1) * 20 + '%').join(',') + ')';
-    byId('legend-values').replaceChildren(...layer.stops.map((stop, index) => {
-      const label = document.createElement('span');
-      label.textContent = '≥' + stop;
-      if (!index && (state.layer === 'temperature' || state.layer === 'pressure')) label.textContent = '<' + layer.stops[1];
-      return label;
-    }));
+    const container = byId('forecast-legends');
+    const rows = Object.entries(layers).filter(([key]) => state.activeLayers.has(key)).map(([key, layer]) => {
+      const row = document.createElement('div');
+      const title = document.createElement('strong');
+      const unit = document.createElement('span');
+      const bar = document.createElement('div');
+      const values = document.createElement('div');
+      row.className = 'forecast-legend-row';
+      title.textContent = layer.label;
+      unit.textContent = layer.unit;
+      bar.className = 'forecast-legend-bar';
+      bar.style.background = 'linear-gradient(to right,' + layer.colors.join(',') + ')';
+      values.className = 'forecast-legend-values';
+      values.replaceChildren(...layer.stops.map(stop => {
+        const label = document.createElement('span');
+        label.textContent = String(stop);
+        return label;
+      }));
+      row.append(title, unit, bar, values);
+      return row;
+    });
+    container.replaceChildren(...rows);
+    if (!rows.length) {
+      const empty = document.createElement('p');
+      empty.textContent = '所有预报色层已关闭。';
+      container.replaceChildren(empty);
+    }
   }
 
   function updateReadout() {
     const position = { lon: state.place.longitude, lat: state.place.latitude };
     const readout = byId('map-value');
+    const values = byId('map-values');
     const coords = byId('grid-coordinate');
     coords.textContent = '';
+    values.replaceChildren();
+    readout.removeAttribute('data-grid-latitude');
+    readout.removeAttribute('data-grid-longitude');
+    readout.removeAttribute('data-valid-time');
+    readout.removeAttribute('data-wind-direction');
     if (!inBounds(position)) {
       readout.textContent = '所选地点在地图覆盖区外';
       return;
@@ -296,14 +882,46 @@
       readout.textContent = '暂无网格预报';
       return;
     }
-    const index = pointIndex(position);
-    const layer = layers[state.layer];
-    const value = valueAt(index, layer.key);
-    const direction = valueAt(index, 'wind_direction_10m');
-    const available = Number.isFinite(value) && (state.layer !== 'wind' || Number.isFinite(direction));
-    readout.textContent = available ? format(value, ' ' + layer.unit) : '该网格点缺测';
-    if (available && state.layer === 'wind') readout.textContent += ' · 来向 ' + format(direction, '°');
-    coords.textContent = '最近采样点 ' + coordsLabel(points[index]);
+    const longitudeScale = Math.cos(position.lat * Math.PI / 180);
+    const nearest = state.visibleSamples
+      .filter(sample => sample.record)
+      .map(sample => {
+        const dx = (sample.record.longitude - position.lon) * longitudeScale;
+        const dy = sample.record.latitude - position.lat;
+        return { sample, distance: dx * dx + dy * dy };
+      })
+      .sort((a, b) => a.distance - b.distance)[0];
+    if (!nearest || nearest.distance > state.sampleStep * state.sampleStep * 3) {
+      readout.textContent = state.gridLoading ? '正在获取所选地点的可见网格…' : '所选地点未覆盖在当前视窗网格内';
+      return;
+    }
+    readout.textContent = nearest.sample.fresh ? 'DWD ICON Global · ' + chinaTime.format(state.times[state.timeIndex]) + ' 北京时间'
+      : '缓存已过期 · 最近获取 ' + chinaTime.format(nearest.sample.savedAt) + ' 北京时间';
+    readout.dataset.gridLatitude = nearest.sample.record.latitude.toFixed(6);
+    readout.dataset.gridLongitude = nearest.sample.record.longitude.toFixed(6);
+    readout.dataset.validTime = new Date(state.times[state.timeIndex]).toISOString();
+    for (const [key, layer] of Object.entries(layers)) {
+      const value = valueAt(nearest.sample, layer.key);
+      const row = document.createElement('span');
+      const label = document.createElement('span');
+      const amount = document.createElement('b');
+      row.dataset.layer = key;
+      row.dataset.value = Number.isFinite(value) ? String(value) : '';
+      label.textContent = layer.label;
+      amount.textContent = format(value, ' ' + layer.unit);
+      row.append(label, amount);
+      values.append(row);
+    }
+    const direction = valueAt(nearest.sample, 'wind_direction_10m');
+    const wind = values.querySelector('[data-layer="wind"] b');
+    if (Number.isFinite(direction) && wind) {
+      readout.dataset.windDirection = String(direction);
+      wind.textContent += ' · 来向 ' + format(direction, '°');
+    }
+    coords.textContent = 'DWD 原生格点中心 ' + coordsLabel({
+      lon: nearest.sample.record.longitude, lat: nearest.sample.record.latitude,
+    })
+      + ' · ' + nearest.sample.record.latitude.toFixed(5) + ', ' + nearest.sample.record.longitude.toFixed(5);
   }
 
   let playTimer;
@@ -335,34 +953,16 @@
       time.textContent = '暂无预报时次';
       timeline.removeAttribute('aria-valuetext');
     }
+    resetParticles();
     updateReadout();
     scheduleDraw();
   }
 
-  function parseGrid(response) {
-    if (!Array.isArray(response)) throw Error('网格预报格式异常');
-    const validTimes = response.map(point => point?.hourly?.time).find(times =>
-      times?.length === 49 && times.every((time, i) => Number.isFinite(Date.parse(time + 'Z'))
-        && (!i || Date.parse(time + 'Z') - Date.parse(times[i - 1] + 'Z') === hour)));
-    if (!validTimes) throw Error('预报时次缺失');
-    const grid = [];
-    for (const entry of response) {
-      if (!Number.isFinite(entry?.longitude) || !Number.isFinite(entry?.latitude)) continue;
-      const index = pointIndex({ lon: entry.longitude, lat: entry.latitude });
-      const point = points[index];
-      if (!point || Math.abs(point.lon - entry.longitude) > .4 || Math.abs(point.lat - entry.latitude) > .4) continue;
-      const hourly = entry.hourly;
-      if (hourly?.time?.length !== validTimes.length || !hourly.time.every((time, i) => time === validTimes[i])) continue;
-      grid[index] = hourly;
-    }
-    if (!grid.some(point => fields.some(key => point[key]?.some(Number.isFinite)))) throw Error('未收到可用的网格值');
-    return { times: validTimes.map(time => Date.parse(time + 'Z')), grid };
-  }
-
   let baseFailed = false;
-  let gridMessage = '';
+  let gridError = '';
   function mapStatus() {
-    byId('map-status').textContent = [baseFailed ? '海岸线加载失败。' : '', gridMessage].filter(Boolean).join(' ');
+    byId('map-status').textContent = [baseFailed ? '海岸线加载失败。' : '', state.gridMessage].filter(Boolean).join(' ');
+    byId('retry-map').hidden = !gridError;
   }
 
   async function loadLand() {
@@ -380,32 +980,315 @@
     mapStatus();
   }
 
-  async function loadGrid() {
-    const retry = byId('retry-map');
-    retry.hidden = true;
-    gridMessage = '正在获取 135 点网格预报…';
-    mapStatus();
-    try {
-      const response = await fetchJson(forecastUrl, {
-        latitude: points.map(point => point.lat), longitude: points.map(point => point.lon),
-        hourly: fields.join(','), timezone: 'GMT', forecast_hours: 49, models: 'dwd_icon_global',
-        cell_selection: 'nearest', wind_speed_unit: 'kmh',
-      }, null, 24000);
-      Object.assign(state, parseGrid(response));
-      setTimeIndex(0);
-      byId('timeline-labels').replaceChildren(...[0, 24, 48].map(index => {
-        const label = document.createElement('span');
-        label.textContent = chinaTime.format(state.times[index]);
-        return label;
-      }));
-      byId('retrieved-time').textContent = '网格数据获取于 ' + chinaTime.format(Date.now()) + '（北京时间）。';
-      gridMessage = '';
-    } catch (error) {
-      gridMessage = error.status === 429 ? '预报服务限流，请稍后重试。' : '网格预报加载失败，请重试。';
-      retry.hidden = false;
-      setTimeIndex(0);
+  function visibleBounds() {
+    const upperLeft = unproject(0, 0);
+    const lowerRight = unproject(state.width, state.height);
+    return {
+      west: Math.max(bounds.west, upperLeft.lon), east: Math.min(bounds.east, lowerRight.lon),
+      south: Math.max(bounds.south, lowerRight.lat), north: Math.min(bounds.north, upperLeft.lat),
+    };
+  }
+
+  function latticeCount(range, step) {
+    const first = Math.ceil(range.min / step - 1e-8);
+    const last = Math.floor(range.max / step + 1e-8);
+    return Math.max(0, last - first + 1);
+  }
+
+  function buildVisibleSamples() {
+    const area = visibleBounds();
+    if (area.east <= area.west || area.north <= area.south) return { step: sampleSteps.at(-1), samples: [] };
+    const longitudeRange = { min: area.west, max: area.east };
+    const latitudeRange = { min: area.south, max: area.north };
+    const step = sampleSteps.find(candidate =>
+      latticeCount(longitudeRange, candidate) * latticeCount(latitudeRange, candidate) <= maxVisiblePoints
+    ) ?? sampleSteps.at(-1);
+    const firstLongitude = Math.ceil(area.west / step - 1e-8);
+    const lastLongitude = Math.floor(area.east / step + 1e-8);
+    const firstLatitude = Math.ceil(area.south / step - 1e-8);
+    const lastLatitude = Math.floor(area.north / step + 1e-8);
+    const samples = [];
+    for (let latitudeIndex = firstLatitude; latitudeIndex <= lastLatitude; latitudeIndex++) {
+      for (let longitudeIndex = firstLongitude; longitudeIndex <= lastLongitude; longitudeIndex++) {
+        const latitude = Number((latitudeIndex * step).toFixed(6));
+        const longitude = Number((longitudeIndex * step).toFixed(6));
+        samples.push({
+          key: step.toFixed(3) + ':' + latitudeIndex + ':' + longitudeIndex,
+          latitude, longitude, step,
+        });
+      }
     }
+    return { step, samples };
+  }
+
+  function cacheEntry(key) {
+    const entry = gridCache.get(key);
+    if (!entry) return null;
+    gridCache.delete(key);
+    gridCache.set(key, entry);
+    return entry;
+  }
+
+  function syncVisibleSamples() {
+    const now = Date.now();
+    state.visibleSamples = state.desiredSamples.map(sample => {
+      const cached = cacheEntry(sample.key);
+      return {
+        ...sample,
+        record: cached?.record ?? null,
+        savedAt: cached?.savedAt ?? 0,
+        fresh: Boolean(cached && now - cached.savedAt < cacheMaxAge),
+      };
+    });
+    updateReadout();
+    updateGridMetadata();
+    scheduleDraw();
+  }
+
+  function retainCache(key, entry) {
+    gridCache.delete(key);
+    gridCache.set(key, entry);
+    while (gridCache.size > maxCachedPoints) gridCache.delete(gridCache.keys().next().value);
+  }
+
+  function timeToUtc(time) {
+    return Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(time) ? time : time + 'Z');
+  }
+
+  function parseGrid(response, samples, receivedAt) {
+    const entries = Array.isArray(response) ? response : [response];
+    if (entries.length !== samples.length) throw Error('网格点数量与响应不匹配');
+    const validTimes = entries.map(point => point?.hourly?.time).find(times =>
+      Array.isArray(times) && times.length === 49 && times.every((time, index) =>
+        Number.isFinite(timeToUtc(time)) && (!index || timeToUtc(time) - timeToUtc(times[index - 1]) === hour)));
+    if (!validTimes) throw Error('预报时次缺失');
+    const startMs = timeToUtc(validTimes[0]);
+    const records = entries.map(entry => {
+      const hourly = entry?.hourly;
+      if (!Number.isFinite(entry?.longitude) || !Number.isFinite(entry?.latitude)
+          || !hourly || !fields.every(key => Array.isArray(hourly[key]) && hourly[key].length === validTimes.length)
+          || !hourly.time.every((time, index) => time === validTimes[index])) return null;
+      return {
+        latitude: entry.latitude,
+        longitude: entry.longitude,
+        hourly,
+        startMs,
+        savedAt: receivedAt,
+      };
+    });
+    if (!records.some(Boolean)) throw Error('未收到完整的 ICON 格点变量');
+    return { times: validTimes.map(timeToUtc), records };
+  }
+
+  function updateTimelineLabels() {
+    byId('timeline-labels').replaceChildren(...[0, 24, 48].map(index => {
+      const label = document.createElement('span');
+      label.textContent = state.times[index] ? chinaTime.format(state.times[index]) : '—';
+      return label;
+    }));
+  }
+
+  function updateGridMetadata() {
+    const records = state.visibleSamples.filter(sample => sample.record);
+    const freshCount = state.visibleSamples.filter(sample => sample.record && sample.fresh).length;
+    const latitude = state.view.lat;
+    const northSouthKm = state.sampleStep * 111.2;
+    const eastWestKm = northSouthKm * Math.cos(latitude * Math.PI / 180);
+    const decimation = Math.max(1, Math.round(state.sampleStep / sampleSteps[0]));
+    const sampling = state.sampleStep <= .15
+      ? '显示采样约 ' + Math.round(northSouthKm) + ' × ' + Math.round(eastWestKm) + ' km，接近原生格点'
+      : '显示采样约 ' + Math.round(northSouthKm) + ' × ' + Math.round(eastWestKm) + ' km，约 ' + decimation + ' 倍降采样';
+    const requestInfo = state.gridRequestInfo;
+    byId('grid-meta').textContent = 'DWD ICON Global 原生格点约 13 km · ' + sampling
+      + ' · 可见采样 ' + freshCount + '/' + state.visibleSamples.length + ' 点'
+      + (requestInfo ? ' · 最近请求 ' + requestInfo.points + ' 点 / HTTP ' + requestInfo.status
+        + ' / ' + Math.round(requestInfo.durationMs) + ' ms · 本页 ' + state.gridRequestCount + ' 次' : '')
+      + ' · 当前预报有效时次 ' + (state.times[state.timeIndex] ? chinaTime.format(state.times[state.timeIndex]) + ' 北京时间' : '等待数据')
+      + ' · 起报时间未由 Forecast API 返回';
+    if (!records.length) {
+      byId('retrieved-time').textContent = '尚未收到当前区域网格数据。';
+      return;
+    }
+    const oldest = Math.min(...records.map(sample => sample.savedAt));
+    byId('retrieved-time').textContent = (freshCount === records.length
+      ? '可见区域数据至少于 '
+      : '可见区域含过期格点，最早缓存于 ')
+      + chinaTime.format(oldest) + '（北京时间）获取。';
+  }
+
+  function scheduleFreshnessCheck() {
+    clearTimeout(state.gridFreshnessTimer);
+    const nextExpiry = state.visibleSamples
+      .filter(sample => sample.record && sample.fresh)
+      .reduce((earliest, sample) => Math.min(earliest, sample.savedAt + cacheMaxAge), Infinity);
+    if (!Number.isFinite(nextExpiry)) return;
+    state.gridFreshnessTimer = setTimeout(() => {
+      syncVisibleSamples();
+      scheduleGridRefresh(0);
+      scheduleFreshnessCheck();
+    }, Math.max(100, nextExpiry - Date.now() + 25));
+  }
+
+  function scheduleGridRefresh(delay = 350) {
+    clearTimeout(state.gridRefreshTimer);
+    state.gridRefreshTimer = setTimeout(refreshGrid, delay);
+  }
+
+  function loadGrid() {
+    scheduleGridRefresh(0);
+  }
+
+  async function refreshGrid() {
+    const next = buildVisibleSamples();
+    state.sampleStep = next.step;
+    state.desiredSamples = next.samples;
+    syncVisibleSamples();
+    if (!next.samples.length) {
+      state.gridMessage = '当前视窗位于 DWD ICON Global 地图范围外。';
+      gridError = '';
+      mapStatus();
+      return;
+    }
+    const now = Date.now();
+    const missing = next.samples.filter(sample => {
+      const cached = gridCache.get(sample.key);
+      return !cached || now - cached.savedAt >= cacheMaxAge;
+    });
+    if (!missing.length) {
+      state.gridMessage = '';
+      gridError = '';
+      mapStatus();
+      scheduleFreshnessCheck();
+      return;
+    }
+    if (state.gridRequest) {
+      state.gridRefreshQueued = true;
+      state.gridMessage = '正在载入新的可见区域，等待当前区域请求完成…';
+      mapStatus();
+      return;
+    }
+
+    const waitUntil = Math.max(state.gridLastBatchAt + gridBatchMinInterval, state.gridBackoffUntil);
+    if (waitUntil > now) {
+      state.gridMessage = state.gridBackoffUntil > now
+        ? '预报服务限流，已退避并合并视窗请求…'
+        : '正在合并快速视窗变化，稍后请求最新区域…';
+      mapStatus();
+      scheduleGridRefresh(waitUntil - now);
+      return;
+    }
+
+    state.gridRefreshQueued = false;
+    state.gridLastBatchAt = now;
+    state.gridLoading = true;
+    state.gridMessage = '正在获取当前视窗的 ' + missing.length + ' 个 DWD ICON 格点…';
+    gridError = '';
     mapStatus();
+    const controller = new AbortController();
+    state.gridRequest = controller;
+    const selectedTime = state.times[state.timeIndex];
+    let loadedCount = 0;
+    let requestError = null;
+    try {
+      for (let offset = 0; offset < missing.length; offset += requestChunkSize) {
+        if (offset && state.gridRefreshQueued) break;
+        if (offset) {
+          const requestGap = Math.max(0, state.gridLastBatchAt + gridBatchMinInterval - Date.now());
+          if (requestGap) await new Promise(resolve => setTimeout(resolve, requestGap));
+          if (state.gridRefreshQueued) break;
+          state.gridLastBatchAt = Date.now();
+        }
+        const chunk = missing.slice(offset, offset + requestChunkSize);
+        const startedAt = performance.now();
+        const requestUrl = new URL(forecastUrl);
+        requestUrl.search = new URLSearchParams({
+          latitude: chunk.map(sample => sample.latitude).join(','),
+          longitude: chunk.map(sample => sample.longitude).join(','),
+          hourly: fields.join(','),
+          timezone: 'GMT',
+          forecast_hours: '49',
+          models: 'dwd_icon_global_native',
+          elevation: chunk.map(() => 'nan').join(','),
+          cell_selection: 'nearest',
+          wind_speed_unit: 'kmh',
+        });
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+        state.gridRequestCount++;
+        const response = await fetch(requestUrl, { signal });
+        if (!response.ok) {
+          const error = new Error('HTTP ' + response.status);
+          error.status = response.status;
+          const retryAfterHeader = response.headers.get('Retry-After');
+          const retryAfter = Number(retryAfterHeader);
+          if (Number.isFinite(retryAfter) && retryAfter > 0) {
+            error.retryAfterMs = retryAfter * 1000;
+          } else if (retryAfterHeader) {
+            const retryAt = Date.parse(retryAfterHeader);
+            if (Number.isFinite(retryAt)) error.retryAfterMs = Math.max(0, retryAt - Date.now());
+          }
+          throw error;
+        }
+        const receivedAt = Date.now();
+        const payload = await response.json();
+        const parsed = parseGrid(payload, chunk, receivedAt);
+        parsed.records.forEach((record, index) => {
+          if (record) {
+            retainCache(chunk[index].key, { record, savedAt: receivedAt });
+            loadedCount++;
+          }
+        });
+        if (offset === 0 || !state.times.length) {
+          state.times = parsed.times;
+          const matchingIndex = parsed.times.indexOf(selectedTime);
+          setTimeIndex(matchingIndex >= 0 ? matchingIndex : 0);
+          updateTimelineLabels();
+        }
+        state.gridRequestInfo = {
+          points: chunk.length,
+          status: response.status,
+          durationMs: performance.now() - startedAt,
+        };
+        syncVisibleSamples();
+        state.gridMessage = '已获取 ' + loadedCount + '/' + missing.length + ' 个 DWD ICON 格点…';
+        mapStatus();
+      }
+      if (state.gridRefreshQueued) {
+        state.gridMessage = '视窗已移动，正在继续获取最新区域…';
+      } else {
+        state.gridMessage = '';
+      }
+      gridError = '';
+      syncVisibleSamples();
+      scheduleFreshnessCheck();
+      if (!state.gridRefreshQueued) {
+        state.gridBackoffUntil = 0;
+        state.gridBackoffCount = 0;
+      }
+    } catch (error) {
+      requestError = error;
+      let backoffMs = 0;
+      if (error.status === 429) {
+        state.gridBackoffCount = Math.min(6, state.gridBackoffCount + 1);
+        backoffMs = error.retryAfterMs || Math.min(60000, gridBackoffBase * 2 ** (state.gridBackoffCount - 1));
+        state.gridBackoffUntil = Date.now() + backoffMs;
+        state.gridMessage = '预报服务限流，已退避 ' + Math.ceil(backoffMs / 1000) + ' 秒后重试；过期缓存已标记。';
+      } else {
+        state.gridMessage = 'DWD ICON 网格请求失败（' + (error.status ? 'HTTP ' + error.status : '网络或超时') + '），过期缓存已标记。';
+      }
+      gridError = state.gridMessage;
+      mapStatus();
+      updateGridMetadata();
+      if (backoffMs && state.gridBackoffCount <= 3) scheduleGridRefresh(backoffMs);
+    } finally {
+      state.gridRequest = null;
+      state.gridLoading = false;
+      if (state.gridRefreshQueued && !requestError) {
+        state.gridRefreshQueued = false;
+        const nextBatchAt = Math.max(state.gridLastBatchAt + gridBatchMinInterval, state.gridBackoffUntil);
+        scheduleGridRefresh(Math.max(0, nextBatchAt - Date.now()));
+      }
+      updateReadout();
+    }
   }
 
   function renderPlace({ current, daily, timezone_abbreviation, timezone }) {
@@ -473,12 +1356,12 @@
 
   function selectPoint(point) {
     if (!inBounds(point)) {
-      gridMessage = '请选择虚线框内的地点。';
+      state.gridMessage = '请选择虚线框内的地点。';
       mapStatus();
       return;
     }
-    if (gridMessage === '请选择虚线框内的地点。') {
-      gridMessage = '';
+    if (state.gridMessage === '请选择虚线框内的地点。') {
+      state.gridMessage = '';
       mapStatus();
     }
     const city = popularCities.find(city => {
@@ -560,10 +1443,11 @@
   byId('layer-list').addEventListener('click', event => {
     const button = event.target.closest('[data-layer]');
     if (!button) return;
-    state.layer = button.dataset.layer;
-    for (const candidate of byId('layer-list').querySelectorAll('button')) {
-      candidate.setAttribute('aria-pressed', String(candidate === button));
-    }
+    const layer = button.dataset.layer;
+    const enabled = !state.activeLayers.has(layer);
+    if (enabled) state.activeLayers.add(layer);
+    else state.activeLayers.delete(layer);
+    button.setAttribute('aria-pressed', String(enabled));
     updateLegend();
     updateReadout();
     scheduleDraw();
@@ -580,6 +1464,42 @@
   byId('reset-view').addEventListener('click', () => { state.view.zoom = 1; moveView(center.lon, center.lat); });
   byId('retry-map').addEventListener('click', loadGrid);
   byId('retry-place').addEventListener('click', () => selectPlace(state.place));
+
+  function setObservationPlaying(name, playing) {
+    const observation = state.observations[name];
+    clearTimeout(observation.playTimer);
+    observation.playTimer = 0;
+    observation.nextFrame = null;
+    observation.playing = playing;
+    byId(name + '-play').textContent = playing ? '暂停' : '播放';
+  }
+
+  for (const name of ['satellite', 'radar']) {
+    const observation = state.observations[name];
+    byId(name + '-enabled').addEventListener('change', event => {
+      observation.enabled = event.target.checked;
+      if (observation.enabled) void loadObservationTimes(name, true);
+      else {
+        setObservationPlaying(name, false);
+        clearTimeout(observation.refreshTimer);
+      }
+      refreshObservationTiles(name);
+    });
+    byId(name + '-opacity').addEventListener('input', event => {
+      observation.opacity = Number(event.target.value) / 100;
+      byId(name + '-opacity-value').textContent = event.target.value + '%';
+      scheduleDraw();
+    });
+    byId(name + '-timeline').addEventListener('input', event => {
+      setObservationPlaying(name, false);
+      observation.timeIndex = clamp(Number(event.target.value), 0, observation.times.length - 1);
+      refreshObservationTiles(name, observationScrubDelay);
+    });
+    byId(name + '-play').addEventListener('click', () => {
+      setObservationPlaying(name, !observation.playing);
+      refreshObservationTiles(name);
+    });
+  }
 
   function relativePoint(event) {
     const rect = canvas.getBoundingClientRect();
@@ -636,5 +1556,7 @@
   updateLegend();
   loadLand();
   loadGrid();
+  updateObservationStatus('satellite');
+  updateObservationStatus('radar');
   selectPlace(state.place);
 })();

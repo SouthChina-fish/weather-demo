@@ -29,7 +29,7 @@
         </div>
       </section>
       <section class="layers" aria-labelledby="layers-title">
-        <h2 id="layers-title">预报图层</h2>
+        <h2 id="layers-title">预报色层 · 可叠加</h2>
         <div id="layer-list" role="group" aria-labelledby="layers-title">
           <button type="button" data-layer="wind" aria-pressed="true">风速与风向</button>
           <button type="button" data-layer="temperature" aria-pressed="false">气温</button>
@@ -41,23 +41,77 @@
       </section>
       <section class="map" aria-label="天气预报地图">
         <canvas id="map-canvas" tabindex="0" aria-label="天气地图" aria-describedby="map-help"></canvas>
+        <canvas id="wind-particles" aria-hidden="true"></canvas>
         <div class="map-controls" role="group" aria-label="地图视野">
           <button type="button" id="zoom-in" aria-label="放大">+</button>
           <button type="button" id="zoom-out" aria-label="缩小">−</button>
           <button type="button" id="reset-view" aria-label="重置视野">重置</button>
+          <button type="button" id="wind-toggle" aria-pressed="true">粒子暂停</button>
         </div>
         <div class="map-status">
           <p id="map-status" role="status">正在获取网格预报…</p>
           <button type="button" id="retry-map" hidden>重试</button>
         </div>
-        <div class="legend">
-          <div class="legend-head"><strong id="legend-name"></strong><span id="legend-unit"></span></div>
-          <div id="legend-bar"></div>
-          <div id="legend-values"></div>
-          <p id="legend-detail"></p>
-          <p class="legend-gap"><i></i>缺测</p>
+        <div class="legend" aria-live="polite">
+          <strong>预报色层 · 所有启用色层共用下方预报时次</strong>
+          <div id="forecast-legends"></div>
+          <p class="legend-gap"><i></i>缺测或尚未加载</p>
         </div>
-        <a class="map-credit" href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a>
+        <div class="map-credit" aria-label="地图数据来源">
+          <a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a>
+          <a id="satellite-credit" href="https://exptech.dev/en/docs/api/tiles/satellite" hidden>JMA Himawari-9 via NOAA Open Data · ExpTech Studio</a>
+          <a id="radar-credit" href="https://exptech.dev/en/docs/api/tiles/radar" hidden>Central Weather Administration (CWA) · ExpTech Studio</a>
+        </div>
+      </section>
+      <section class="observations" aria-labelledby="observation-title">
+        <h2 id="observation-title">卫星与雷达观测</h2>
+        <div class="observation-grid">
+          <article class="observation-layer" data-observation-panel="satellite">
+            <div class="observation-heading">
+              <label><input id="satellite-enabled" type="checkbox"> Himawari-9 真彩色云图</label>
+              <a href="https://exptech.dev/en/docs/api/tiles/satellite">来源与覆盖</a>
+            </div>
+            <div class="observation-controls">
+              <button type="button" id="satellite-play" title="从最新时次开始时循环播放最近 12 帧" disabled>播放</button>
+              <input id="satellite-timeline" type="range" min="0" max="0" value="0" disabled aria-label="卫星观测历史时次">
+              <time id="satellite-time">等待观测时次</time>
+            </div>
+            <label class="opacity-control" for="satellite-opacity">透明度 <output id="satellite-opacity-value">65%</output>
+              <input id="satellite-opacity" type="range" min="0" max="100" value="65">
+            </label>
+            <div class="observation-legend" id="satellite-legend" hidden>可见光真彩色保留云层和地表的可见颜色。夜侧与观测圆盘外透明。</div>
+            <p id="satellite-status" role="status">未启用 · 可见圆盘范围内的 Himawari-9 观测</p>
+          </article>
+          <article class="observation-layer" data-observation-panel="radar">
+            <div class="observation-heading">
+              <label><input id="radar-enabled" type="checkbox"> CWA 合成雷达回波</label>
+              <a href="https://exptech.dev/en/docs/api/tiles/radar">来源与覆盖</a>
+            </div>
+            <div class="observation-controls">
+              <button type="button" id="radar-play" title="从最新时次开始时循环播放最近 12 帧" disabled>播放</button>
+              <input id="radar-timeline" type="range" min="0" max="0" value="0" disabled aria-label="雷达观测历史时次">
+              <time id="radar-time">等待观测时次</time>
+            </div>
+            <label class="opacity-control" for="radar-opacity">透明度 <output id="radar-opacity-value">75%</output>
+              <input id="radar-opacity" type="range" min="0" max="100" value="75">
+            </label>
+            <div class="observation-legend" id="radar-legend" hidden>
+              <strong>雷达反射率（dBZ）</strong>
+              <div class="radar-scale">
+                <span style="--low:#0ff;--high:#00f">0–14</span>
+                <span style="--low:#0f0;--high:#009600">15–25</span>
+                <span style="--low:#33ab00;--high:#ccea00">26–29</span>
+                <span style="--low:#ff0;--high:#ffc800">30–35</span>
+                <span style="--low:#ffb800;--high:#ff1800">36–44</span>
+                <span style="--low:#f00;--high:#960000">45–55</span>
+                <span style="--low:#ab0033;--high:#ea00cc">56–59</span>
+                <span style="--low:#f0f;--high:#9600ff">60+</span>
+              </div>
+              <span>无回波、覆盖区外和缺测区域透明，状态栏区分是否成功载入。</span>
+            </div>
+            <p id="radar-status" role="status">未启用 · 仅台湾及周边雷达覆盖区有观测</p>
+          </article>
+        </div>
       </section>
       <section class="timeline" aria-labelledby="timeline-title">
         <div class="timeline-head">
@@ -80,6 +134,7 @@
         <section class="map-readout" aria-labelledby="sample-title">
           <h3 id="sample-title">地图时次读数</h3>
           <p id="map-value">等待数据</p>
+          <div id="map-values" aria-live="polite"></div>
           <p class="muted" id="grid-coordinate"></p>
         </section>
         <section aria-labelledby="current-title" class="current">
@@ -99,9 +154,11 @@
         </section>
       </aside>
     </div>
-    <footer>
-      <p>网格预报：<a href="https://open-meteo.com/en/docs">Open-Meteo</a> / <a href="https://open-meteo.com/en/docs/dwd-api">DWD ICON Global</a>（<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>，以分级色块与箭头显示）。地点预报：Open-Meteo；城市名录：<a href="https://www.geonames.org/export/">GeoNames</a>。</p>
-      <p>底图：<a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a> 公共领域海岸线。地图覆盖东经 70–140°、北纬 15–55°，相邻采样点间隔 5°。</p>
+      <footer>
+      <p>网格预报来自 <a href="https://open-meteo.com/en/docs/dwd-api">Open-Meteo DWD ICON Global</a>，数据使用 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>。原生模型网格约 13 km。地图低缩放时降采样，色层在显示采样点间插值，地点读数取页面已加载的最近原生格点。风粒子按所选预报时次的风速和风向移动。API 返回预报有效时次，起报时次未随响应返回。地点预报与 <a href="https://www.geonames.org/">GeoNames</a> 搜索使用 Open-Meteo 公共接口，受<a href="https://open-meteo.com/en/terms">非商业使用及调用额度</a>限制。</p>
+      <p>卫星来自 JMA Himawari-9，经 <a href="https://registry.opendata.aws/noaa-himawari/">NOAA Open Data</a> 提供。10 分钟一帧，台南节点约保留 48 小时，东京节点约 24 小时。雷达来自<a href="https://opendata.cwa.gov.tw/about/rules">台湾中央气象署（CWA）</a>，覆盖 115–126.5°E、18–29°N 的台湾及周边，网格 0.0125°，历史约 7 天，按 CWA 发布时次更新。两层均独立显示北京时间的观测时次。</p>
+      <p>观测瓦片由浏览器直接请求 <a href="https://exptech.dev/en/docs/api/start/license">ExpTech Studio</a>，使用时需署名并遵循上游条款。底图使用 <a href="https://www.naturalearthdata.com/about/terms-of-use/">Natural Earth</a> 公共领域海岸线。地图范围为东经 70–140°、北纬 15–55°。</p>
+      <p id="grid-meta">正在读取当前视窗的模型格点…</p>
       <p id="retrieved-time"></p>
     </footer>
     <noscript>请启用 JavaScript 以使用天气地图。</noscript>
