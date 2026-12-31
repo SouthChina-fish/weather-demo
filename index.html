@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#eef4fb">
   <title>天气 · 城市预报</title>
+  <link rel="icon" type="image/svg+xml" href="brand-mark.svg">
   <style>
     :root {
       color-scheme: light;
@@ -34,10 +35,7 @@
       place-items: center;
       width: 35px;
       height: 35px;
-      border-radius: 12px;
-      background: #215db0;
-      color: #fff;
-      font: 24px/1 sans-serif;
+      flex: 0 0 35px;
     }
     .site-nav { display: flex; flex-wrap: wrap; column-gap: 14px; margin-inline-start: auto; }
     .site-nav a { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; color: var(--blue); font-size: .9rem; font-weight: 700; }
@@ -215,7 +213,7 @@
 <body>
   <header class="topbar">
     <div class="shell">
-      <span class="brand-mark" aria-hidden="true">☀</span>
+      <img class="brand-mark" src="brand-mark.svg" alt="" aria-hidden="true" width="35" height="35">
       <span class="brand">城市天气</span>
       <nav class="site-nav" aria-label="站点导航">
         <a href="./weather/">天气地图 <span aria-hidden="true">→</span></a>
